@@ -16,6 +16,7 @@ export interface TopToolbarProps {
   onUndo:         () => void
   onRedo:         () => void
   onDownload:     () => void
+  onUploadInvoice?: () => void
   onEnterEdit:    () => void
   onOpenConvert?: () => void
   onBack?:        () => void
@@ -23,7 +24,7 @@ export interface TopToolbarProps {
 
 export function TopToolbar({
   fileName, tool, editMode, canUndo, canRedo,
-  onTool, onUndo, onRedo, onDownload, onEnterEdit,
+  onTool, onUndo, onRedo, onDownload, onUploadInvoice, onEnterEdit,
   onBack,
 }: TopToolbarProps) {
   const { activeTool, setActiveTool } = useAnnotationStore()
@@ -274,9 +275,27 @@ export function TopToolbar({
           </button>
         </div>
 
-        {/* Right cluster — Download */}
+        {/* Right cluster — Upload Invoice & Download */}
         <div className={styles.cluster}>
-          <button className={styles.downloadBtn} onClick={onDownload} title="Download PDF">
+          {onUploadInvoice && (
+            <button className={styles.uploadBtn} onClick={onUploadInvoice} title="Upload a new invoice or PDF">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+              New Upload
+            </button>
+          )}
+          {/* {onUploadInvoice && (
+            <button className={styles.uploadBtn} onClick={onUploadInvoice} title="Upload a new invoice or PDF">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+              Upload invoice
+            </button>
+          )} */}
+          <button className={styles.uploadBtn} onClick={onDownload} title="Download PDF">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
               <polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>

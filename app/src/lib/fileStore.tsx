@@ -25,11 +25,14 @@ interface FileStoreCtx {
   pageCount:        number
   docId:            string | null   // engine doc id of the open document (set by the viewer)
   canUndo:          boolean   // undoSteps > 0 — kept for convenience
+  canRedo:          boolean
   undoSteps:        number    // how many undo levels are available
+  redoSteps:        number
   affectedPages:    AffectedPages | null
   openFile:         (f: File, password?: string | null) => Promise<void>
   updateBytes:      (bytes: Uint8Array) => void
   undoLastOp:       () => void
+  redoLastOp:       () => void
   setPageCount:     (n: number) => void
   setDocId:         (id: string | null) => void
   setAffectedPages: (ap: AffectedPages | null) => void
@@ -46,15 +49,20 @@ export function FileStoreProvider({ children }: { children: ReactNode }) {
   const [pageCount,     setPageCountState] = useState(0)
   const [docId,         setDocIdState]    = useState<string | null>(null)
   const [undoSteps,     setUndoSteps]     = useState(0)
+  const [redoSteps,     setRedoSteps]     = useState(0)
   const [affectedPages, setAffectedPages] = useState<AffectedPages | null>(null)
   const undoStack = useRef<Uint8Array[]>([])
+  const redoStack = useRef<Uint8Array[]>([])
 
   const canUndo = undoSteps > 0
+  const canRedo = redoSteps > 0
 
   const openFile = useCallback(async (f: File, password?: string | null) => {
     const buf = await f.arrayBuffer()
     undoStack.current = []
+    redoStack.current = []
     setUndoSteps(0)
+    setRedoSteps(0)
     setAffectedPages(null)
     setFile({ name: sanitizeFileName(f.name), bytes: new Uint8Array(buf), password: password ?? null })
   }, [])
@@ -65,6 +73,8 @@ export function FileStoreProvider({ children }: { children: ReactNode }) {
       const stack = undoStack.current
       stack.push(prev.bytes)
       if (stack.length > MAX_UNDO) stack.shift()
+      redoStack.current = []
+      setRedoSteps(0)
       return { ...prev, bytes }
     })
     setUndoSteps(s => Math.min(s + 1, MAX_UNDO))
@@ -75,7 +85,25 @@ export function FileStoreProvider({ children }: { children: ReactNode }) {
     if (!prev) return
     setUndoSteps(undoStack.current.length)
     setAffectedPages(null)
-    setFile(f => f ? { ...f, bytes: prev } : null)
+    setFile(f => {
+      if (!f) return null
+      redoStack.current.push(f.bytes)
+      setRedoSteps(redoStack.current.length)
+      return { ...f, bytes: prev }
+    })
+  }, [])
+
+  const redoLastOp = useCallback(() => {
+    const next = redoStack.current.pop()
+    if (!next) return
+    setRedoSteps(redoStack.current.length)
+    setAffectedPages(null)
+    setFile(f => {
+      if (!f) return null
+      undoStack.current.push(f.bytes)
+      setUndoSteps(undoStack.current.length)
+      return { ...f, bytes: next }
+    })
   }, [])
 
   const setPageCount = useCallback((n: number) => setPageCountState(n), [])
@@ -83,7 +111,9 @@ export function FileStoreProvider({ children }: { children: ReactNode }) {
 
   const clear = useCallback(() => {
     undoStack.current = []
+    redoStack.current = []
     setUndoSteps(0)
+    setRedoSteps(0)
     setAffectedPages(null)
     setPageCountState(0)
     setDocIdState(null)
@@ -92,8 +122,8 @@ export function FileStoreProvider({ children }: { children: ReactNode }) {
 
   return (
     <Ctx.Provider value={{
-      file, pageCount, docId, canUndo, undoSteps, affectedPages,
-      openFile, updateBytes, undoLastOp,
+      file, pageCount, docId, canUndo, canRedo, undoSteps, redoSteps, affectedPages,
+      openFile, updateBytes, undoLastOp, redoLastOp,
       setPageCount, setDocId, setAffectedPages, clear,
     }}>
       {children}

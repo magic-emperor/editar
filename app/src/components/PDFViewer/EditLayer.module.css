@@ -78,7 +78,9 @@
 }
 
 /* Inline editor box — for overlay/fallback edits: white background covers original text.
-   For engine edits: .editBoxEngine overrides to transparent (see below). */
+   For engine edits: .editBoxEngine overrides to transparent (see below).
+   overflow: visible is critical — the drag handle floats 28px above and resize handle
+   floats 6px below/right; they would be clipped otherwise. */
 .editBox {
   position:   absolute;
   z-index:    10;
@@ -86,6 +88,7 @@
   background: #ffffff;
   outline: 1.5px solid #1a73e8;
   outline-offset: 1px;
+  overflow: visible;
 }
 
 /* Layer 1A: When PDFium engine is active, the canvas itself has the original text
@@ -121,19 +124,24 @@
   line-height: 1.2;
 }
 
-/* Phase 3: For engine text edits, lock to single line so text never wraps or spills onto lines below */
+/* Phase 3: For engine text edits, lock to single line so text never wraps or spills onto lines below.
+   overflow-x: auto lets the user scroll horizontally to see the full text when it exceeds the initial
+   box width. The box itself grows when the user drags the resize handle. */
 .engineInput {
   white-space: pre !important;
   word-break:  normal !important;
-  overflow:    hidden !important;
+  overflow-x:  auto !important;
+  overflow-y:  hidden !important;
   caret-color: #000 !important;  /* Match PDF text color, not blue */
   height: 100% !important;
 }
 
 .dragHandle {
   position:        absolute;
-  top:             -12px;
-  left:            -12px;
+  /* Float the handle fully ABOVE the edit box — top: -28px places the 22px button
+     6px above the box top edge; left: 0 aligns with the box left without overlapping text. */
+  top:             -28px;
+  left:            0;
   width:           22px;
   height:          22px;
   border-radius:   4px;

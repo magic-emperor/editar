@@ -160,8 +160,9 @@ export async function renderEnginePage(
   return res.bitmap
 }
 
-export async function engineUndo(): Promise<void> {
-  await send<{ type: 'undo'; id: string; ok: true }>({ type: 'undo' })
+export async function engineUndo(): Promise<{ undone: boolean }> {
+  const res = await send<{ type: 'undo'; id: string; ok: true; undone: boolean }>({ type: 'undo' })
+  return { undone: Boolean(res.undone) }
 }
 
 export async function engineRedo(): Promise<void> {

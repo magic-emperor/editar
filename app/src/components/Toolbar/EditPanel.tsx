@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useEditStore, type EditTool } from '../../lib/editStore'
 import { useFileStore } from '../../lib/fileStore'
 import { runOp } from '../../lib/pdfEngine'
@@ -19,13 +19,35 @@ interface EditPanelProps {
 }
 
 export function EditPanel({ onOpenConvert }: EditPanelProps) {
-  const { editMode, setEditMode, tool, setTool, edits, getEdits, undo, redo, canUndo, canRedo, reset, engineReady, bumpEngineRevision, commitActiveEdit } = useEditStore()
-  const { file, updateBytes, undoSteps, clear: clearFile } = useFileStore()
+  const { editMode, setEditMode, tool, setTool, edits, getEdits, undo, redo, canUndo, canRedo, reset, engineReady, setEngineReady, bumpEngineRevision, commitActiveEdit } = useEditStore()
+  const { file, openFile, updateBytes, undoSteps, redoSteps, undoLastOp, redoLastOp, clear: clearFile } = useFileStore()
   const [running, setRunning] = useState(false)
   const [error,   setError]   = useState<string | null>(null)
   const [applied, setApplied] = useState(false)
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false)
   const [leaveReason, setLeaveReason] = useState<'back' | 'reload'>('back')
+  const uploadInputRef = useRef<HTMLInputElement>(null)
+
+  const handleUploadInvoice = () => {
+    uploadInputRef.current?.click()
+  }
+
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    if (!f) return
+    try {
+      if (engineReady) {
+        await closeEditSession().catch(() => {})
+      }
+      reset()
+      await openFile(f)
+    } catch (err) {
+      console.error('Failed to open file:', err)
+      setError('Could not open the selected invoice.')
+    } finally {
+      e.target.value = ''
+    }
+  }
 
   const handleBackRequest = () => {
     setLeaveReason('back')
@@ -64,7 +86,6 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
       if (currentEdits.length > 0) {
         bytesToDownload = await runOp({ op: 'editPage', file: bytesToDownload, edits: currentEdits })
       }
-      updateBytes(bytesToDownload)
 
       const name = file.name.endsWith('.pdf') ? file.name : `${file.name}.pdf`
       downloadBytes(bytesToDownload, name)
@@ -105,16 +126,62 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
   }
 
   const handleUndo = useCallback(async () => {
+    // 1. If user has unapplied edits in the current session, undo the latest edit
+    if (edits.length > 0) {
+      undo()
+      if (engineReady) {
+        engineUndo().then(() => bumpEngineRevision()).catch(() => {})
+      }
+      return
+    }
+    // 2. If the engine has undo history, undo in the engine
     if (engineReady) {
-      try { await engineUndo(); bumpEngineRevision() } catch (e) { console.error(e) }
-    } else { undo() }
-  }, [engineReady, bumpEngineRevision, undo])
+      try {
+        const res = await engineUndo()
+        if (res.undone) {
+          bumpEngineRevision()
+          return
+        }
+      } catch (e) {
+        console.error(e)
+      }
+    }
+    // 3. If there are applied operations in fileStore (e.g. user clicked Apply, downloaded, and wants to undo), revert the applied op!
+    if (undoSteps > 0) {
+      if (engineReady) {
+        await closeEditSession().catch(() => {})
+        setEngineReady(false)
+      }
+      undoLastOp()
+      setApplied(false)
+    }
+  }, [edits.length, undo, engineReady, bumpEngineRevision, undoSteps, undoLastOp, setEngineReady])
 
   const handleRedo = useCallback(async () => {
+    if (canRedo) {
+      redo()
+      if (engineReady) {
+        engineRedo().then(() => bumpEngineRevision()).catch(() => {})
+      }
+      return
+    }
     if (engineReady) {
-      try { await engineRedo(); bumpEngineRevision() } catch (e) { console.error(e) }
-    } else { redo() }
-  }, [engineReady, bumpEngineRevision, redo])
+      try {
+        await engineRedo()
+        bumpEngineRevision()
+        return
+      } catch (e) {
+        console.error(e)
+      }
+    }
+    if (redoSteps > 0) {
+      if (engineReady) {
+        await closeEditSession().catch(() => {})
+        setEngineReady(false)
+      }
+      redoLastOp()
+    }
+  }, [canRedo, redo, engineReady, bumpEngineRevision, redoSteps, redoLastOp, setEngineReady])
 
   // Global keyboard shortcuts:
   // - Ctrl+Z: Undo
@@ -184,20 +251,33 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
     if (!editMode) setEditMode(true)
   }
 
+  const hasCanUndo = canUndo || undoSteps > 0 || engineReady
+  const hasCanRedo = canRedo || redoSteps > 0 || engineReady
+
   return (
     <>
+      {/* Hidden file input for Upload */}
+      <input
+        ref={uploadInputRef}
+        type="file"
+        accept="application/pdf"
+        style={{ display: 'none' }}
+        onChange={handleFileSelected}
+      />
+
       {/* Folio-style top header + toolbar */}
       <TopToolbar
         fileName={file.name}
         tool={tool}
         editMode={editMode}
         engineReady={engineReady}
-        canUndo={engineReady ? true : canUndo}
-        canRedo={engineReady ? true : canRedo}
+        canUndo={hasCanUndo}
+        canRedo={hasCanRedo}
         onTool={(t: EditTool) => { setTool(t) }}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onDownload={handleDownload}
+        onUploadInvoice={handleUploadInvoice}
         onEnterEdit={handleEnterEdit}
         onOpenConvert={onOpenConvert}
         onBack={handleBackRequest}

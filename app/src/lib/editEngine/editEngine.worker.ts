@@ -35,7 +35,7 @@ export type EditWorkerRes =
   | { type: 'commitRunV2'; id: string; ok: true; model: PageModel }
   | { type: 'redact'; id: string; ok: true; success: boolean; model: PageModel }
   | { type: 'renderPage'; id: string; ok: true; bitmap: ImageBitmap }
-  | { type: 'undo'; id: string; ok: true }
+  | { type: 'undo'; id: string; ok: true; undone: boolean }
   | { type: 'redo'; id: string; ok: true }
   | { type: 'save'; id: string; ok: true; bytes: Uint8Array }
   | { type: 'close'; id: string; ok: true }
@@ -258,6 +258,14 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
         P.FPDFPageObj_Destroy(obj)
         // obj handle is now INVALID — never use it again
 
+        if (!req.newText || req.newText.trim() === '') {
+          P.FPDFPage_GenerateContent(page)
+          const v2Model = buildPageModel(P, M, page, req.pageIndex)
+          pageModels.set(req.pageIndex, v2Model)
+          self.postMessage({ type: 'commitRunV2', id: req.id, ok: true, model: v2Model })
+          break
+        }
+
         // ── 4. Create a fresh text object ──
 
         let newObj = 0
@@ -465,6 +473,7 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
       }
 
       case 'undo': {
+        let undone = false
         if (undoStack.length > 1) {
           const current = undoStack.pop()!
           redoStack.push(current)
@@ -474,8 +483,10 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
           docBuf = malloc(M, prev.length)
           M.HEAPU8.set(prev, docBuf)
           doc = P.FPDF_LoadMemDocument(docBuf, prev.length, '')
+          pageModels.clear()
+          undone = true
         }
-        self.postMessage({ type: 'undo', id: req.id, ok: true })
+        self.postMessage({ type: 'undo', id: req.id, ok: true, undone })
         break
       }
 

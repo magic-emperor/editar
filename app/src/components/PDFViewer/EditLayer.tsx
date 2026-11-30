@@ -461,10 +461,11 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
     const charsPerLine = avgCharW > 0 ? Math.max(1, Math.floor(item.w / avgCharW)) : 999
     const softLines = Math.ceil(item.str.length / charsPerLine)
     const totalLines = Math.max(lineCount, softLines)
+    // Add extra right padding so text is not clipped (pdf.js bboxes can under-report)
     const bbox: EditRect = {
       x: item.x,
       y: item.y,
-      w: Math.max(item.w, 40),
+      w: Math.max(item.w + style.size * 1.5, 60),
       h: Math.max(item.h * totalLines, style.size * 1.4),
     }
 
@@ -564,6 +565,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
     const w = Math.abs(drag.x1 - drag.x0), h = Math.abs(drag.y1 - drag.y0)
     setDrag(null)
     if (w * scale > 6 && h * scale > 6) {
+      addEdit({ id: uuid(), kind: 'redact', page: pageIndex, bbox: { x, y, w, h }, fill: [1, 1, 1] })
       if (engineReady) {
         try {
           const res = await redactArea(pageIndex, { left: x, top: y, right: x + w, bottom: y + h })
@@ -572,8 +574,6 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
         } catch (err) {
           console.error('Redact failed:', err)
         }
-      } else {
-        addEdit({ id: uuid(), kind: 'redact', page: pageIndex, bbox: { x, y, w, h }, fill: [1, 1, 1] })
       }
     }
   }
@@ -682,17 +682,22 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
 
     const isMultiRun = line.runs.length > 1 && clickedRun
     const textToEdit = isMultiRun ? targetRun.text : line.text
+    // Add generous right padding so the textarea is wide enough to display the full text
+    // without scrolling. PDFium's bounding-box often under-reports the visual right edge
+    // by several points (glyph advances vs. rendered width), so we add fontSize-worth of
+    // padding. Single-run full-line edits get extra because bullets / long lines can clip.
+    const extraW = isMultiRun ? targetRun.fontSize * 1.5 : line.fontSize * 2
     const bbox: EditRect = isMultiRun
       ? {
           x: targetRun.left,
           y: targetRun.top,
-          w: Math.max(targetRun.right - targetRun.left + 4, 30),
+          w: Math.max(targetRun.right - targetRun.left + extraW, 60),
           h: Math.max(targetRun.bottom - targetRun.top + 2, targetRun.fontSize * 1.2),
         }
       : {
           x: line.left,
           y: line.top,
-          w: Math.max(line.right - line.left + 8, 40),
+          w: Math.max(line.right - line.left + extraW, 80),
           h: Math.max(line.bottom - line.top + 4, line.fontSize * 1.2),
         }
 
@@ -801,14 +806,20 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
     if (!editing) return
     if (editing.engineLineId) {
       try {
-        const res = await redactArea(pageIndex, {
-          left: editing.bbox.x,
-          top: editing.bbox.y,
-          right: editing.bbox.x + editing.bbox.w,
-          bottom: editing.bbox.y + editing.bbox.h,
-        })
-        setPageModel(res.model)
-        bumpEngineRevision()
+        if (editing.engineRunObjIndex !== undefined) {
+          const res = await commitRunV2Edit(pageIndex, editing.engineRunObjIndex, '', editing.style)
+          setPageModel(res.model)
+          bumpEngineRevision()
+        } else {
+          const res = await redactArea(pageIndex, {
+            left: editing.bbox.x,
+            top: editing.bbox.y,
+            right: editing.bbox.x + editing.bbox.w,
+            bottom: editing.bbox.y + editing.bbox.h,
+          })
+          setPageModel(res.model)
+          bumpEngineRevision()
+        }
       } catch (err) {
         console.error('Delete engine text failed:', err)
       }
@@ -841,8 +852,12 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
   const px = (r: EditRect) => ({ left: r.x * scale, top: r.y * scale, width: r.w * scale, height: r.h * scale })
 
   // Folio-style: float toolbar ABOVE the text run (8px gap), flip below if too close to top
+  // DRAG_HANDLE_H: the drag handle is now 28px above the box top (top: -28px in CSS),
+  // so the toolbar needs to clear both the handle AND the box. We reserve 44px for the
+  // toolbar itself + 8px gap, placed above the drag handle (28px above box top).
   const editorTop = editing ? editing.bbox.y * scale : 0
-  const TOOLBAR_H = 44  // height of floating bar + gap
+  const DRAG_HANDLE_H = 28           // px above editBox the handle floats
+  const TOOLBAR_H = 44 + DRAG_HANDLE_H  // total px we need above editorTop
   const pagePixelWidth = (layer?.pageWidth ?? 999) * scale
   const CTRL_WIDTH = 320
   const controlsLeft = editing
