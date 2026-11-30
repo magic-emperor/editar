@@ -77,10 +77,10 @@ export function redactRect(
   rectTopOrigin: { left: number; top: number; right: number; bottom: number }
 ): boolean {
   // Convert top-origin to PDF bottom-left user space
-  const pdfLeft = rectTopOrigin.left
-  const pdfRight = rectTopOrigin.right
-  const pdfTop = pageH - rectTopOrigin.top
-  const pdfBottom = pageH - rectTopOrigin.bottom
+  const pdfLeft = Math.min(rectTopOrigin.left, rectTopOrigin.right)
+  const pdfRight = Math.max(rectTopOrigin.left, rectTopOrigin.right)
+  const pdfTop = pageH - Math.min(rectTopOrigin.top, rectTopOrigin.bottom)
+  const pdfBottom = pageH - Math.max(rectTopOrigin.top, rectTopOrigin.bottom)
 
   const r = malloc(M, 16)
   new Float32Array(M.HEAPU8.buffer, r, 4).set([pdfLeft, pdfTop, pdfRight, pdfBottom])
