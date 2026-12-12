@@ -6,6 +6,9 @@ import { dl, fmtSize, previewKind } from '../../lib/resultPreview'
 import { zipFiles } from '../../lib/zip'
 import { PagePreview } from './PagePreview'
 import { PdfResultPreview } from '../common/PdfResultPreview'
+import { ImagePreviewPanel } from '../common/ImagePreviewPanel'
+import { TextPreviewPanel } from '../common/TextPreviewPanel'
+import { EditableFileName } from '../common/EditableFileName'
 import { SiteFooter } from '../Footer/SiteFooter'
 import { DesignerCredit } from '../common/DesignerCredit'
 import styles from './EditPage.module.css'
@@ -120,6 +123,9 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
   const [logs,    setLogs]    = useState<string[]>([])
   const [runErr,  setRunErr]  = useState<string | null>(null)
   const [result,  setResult]  = useState<OpResult | null>(null)
+  const [lastRunSig, setLastRunSig] = useState<string | null>(null)
+  const [customNames, setCustomNames] = useState<Record<number, string>>({})
+  const [customZipName, setCustomZipName] = useState<string | null>(null)
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
   const [previewUrl,   setPreviewUrl]   = useState<string | null>(null)
 
@@ -169,21 +175,62 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
     }
   }, [isMulti])
 
+  const [dragIdx, setDragIdx] = useState<number | null>(null)
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null)
+
   const removePdf = (i: number) => setPdfs(p => {
     closeDocument(p[i].docId)
     return p.filter((_, j) => j !== i)
   })
+
+  const movePdf = (from: number, to: number) => {
+    if (from === to || to < 0 || to >= pdfs.length) return
+    setPdfs(prev => {
+      const next = [...prev]
+      const [moved] = next.splice(from, 1)
+      next.splice(to, 0, moved)
+      return next
+    })
+  }
+
+  const resetAll = () => {
+    pdfs.forEach(p => closeDocument(p.docId))
+    setPdfs([])
+    setPdfError(null)
+    setLogs([])
+    setRunErr(null)
+    setResult(null)
+    setLastRunSig(null)
+    setCustomNames({})
+    setCustomZipName(null)
+    setPreviewIndex(null)
+    setPageRange('')
+    setNewOrder('')
+  }
 
   // ── Run operation ─────────────────────────────────────────────────────────
 
   const ts = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
   const log = (msg: string) => setLogs(prev => [...prev, `[${ts()}] ${msg}`])
 
+  const currentSig = JSON.stringify({
+    opId,
+    files: pdfs.map(p => `${p.name}:${p.bytes.length}`),
+    pageRange, newOrder, rotateAngle, rotatePages,
+    wmText, wmPos, wmOpacity, pnStart, pnPos,
+    compressLevel, removeMeta,
+  })
+
+  const defaultZipName = `${firstPdf?.name.replace(/\.pdf$/i, '') ?? 'files'}-split.zip`
+  const zipName = customZipName ?? defaultZipName
+  const fileNameFor = (i: number, fallback: string) => customNames[i] ?? fallback
+
   const run = async () => {
     if (!firstPdf && opId !== 'merge') return
     if (opId === 'merge' && pdfs.length < 2) return
-    setRunning(true); setRunErr(null); setLogs([]); setResult(null); setPreviewIndex(null)
+    setRunning(true); setRunErr(null); setLogs([]); setResult(null); setLastRunSig(null); setPreviewIndex(null); setCustomNames({}); setCustomZipName(null)
     log(`Starting ${meta.label}…`)
+    let produced = false
     try {
       const stem = firstPdf?.name.replace(/\.pdf$/i, '') ?? 'merged'
       const pc   = firstPdf?.pageCount ?? 0
@@ -271,24 +318,33 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
         log(`Done — ${fmtSize(res.length)}`)
         setResult({ files: [{ name: `${stem}-numbered.pdf`, bytes: res, mime: 'application/pdf' }] })
       }
+      produced = true
+      setLastRunSig(currentSig)
     } catch (e) {
       const msg = String(e).replace(/^Error:\s*/, '')
       log(`✗ ${msg}`); setRunErr(msg)
     } finally {
+      if (!produced) setLastRunSig(null)
       setRunning(false)
     }
   }
 
-  const undo = () => { setResult(null); setLogs([]); setRunErr(null); setPreviewIndex(null) }
+  const undo = () => { setResult(null); setLastRunSig(null); setCustomNames({}); setCustomZipName(null); setLogs([]); setRunErr(null); setPreviewIndex(null) }
 
   const downloadAll = () => {
     if (!result) return
-    if (result.files.length === 1) { const f = result.files[0]; dl(f.bytes, f.name, f.mime); return }
-    const zip = zipFiles(result.files)
-    dl(zip, `${firstPdf?.name.replace(/\.pdf$/i, '') ?? 'files'}-split.zip`, 'application/zip')
+    if (result.files.length === 1) {
+      const f = result.files[0]
+      dl(f.bytes, fileNameFor(0, f.name), f.mime)
+      return
+    }
+    const renamed = result.files.map((f, i) => ({ ...f, name: fileNameFor(i, f.name) }))
+    const zip = zipFiles(renamed)
+    dl(zip, zipName, 'application/zip')
   }
 
-  const canRun = !running && (opId === 'merge' ? pdfs.length >= 2 : !!firstPdf)
+  const alreadyDone = !!result && lastRunSig === currentSig
+  const canRun = !running && !alreadyDone && (opId === 'merge' ? pdfs.length >= 2 : !!firstPdf)
 
   // ── Page-grid badge derivation (live, from current option state) ──────────
 
@@ -344,26 +400,13 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
         <section className={`${styles.col} ${styles.colWide}`}>
           <div className={styles.secHeader}>
             <h2 className={styles.secLabel}>{isMulti ? 'Upload PDFs' : 'Upload PDF'}</h2>
-            {pdfs.length > 0 && (
+            {(pdfs.length > 0 || result) && (
               <button
                 className={styles.refreshBtn}
-                onClick={async () => {
-                  setLoading(true)
-                  try {
-                    const refreshed = await Promise.all(pdfs.map(async p => {
-                      const { docId, pageCount, pageSizes } = await openDocument(p.bytes)
-                      return { ...p, docId, pageCount, pageSizes }
-                    }))
-                    setPdfs(refreshed)
-                  } catch {
-                    // keep current
-                  } finally {
-                    setLoading(false)
-                  }
-                }}
-                title="Refresh uploaded documents"
+                onClick={resetAll}
+                title="Clear uploaded documents and start fresh"
               >
-                ↻ Refresh
+                <span className={styles.refreshIcon}>↻</span> Reset
               </button>
             )}
           </div>
@@ -377,17 +420,54 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
           ) : (
             <div className={styles.fileListWrap}>
               <ul className={styles.fileList}>
-                {pdfs.map((p, i) => (
-                  <li key={i} className={styles.fileRow}>
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#dc2626" strokeWidth="1.8">
-                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                      <polyline points="14 2 14 8 20 8"/>
-                    </svg>
-                    <span className={styles.fileName}>{p.name}</span>
-                    <span className={styles.fileMeta}>{p.pageCount}p · {fmtSize(p.bytes.length)}</span>
-                    <button className={styles.removeBtn} onClick={() => removePdf(i)}>×</button>
-                  </li>
-                ))}
+                {pdfs.map((p, i) => {
+                  const canReorder = isMulti && pdfs.length > 1
+                  return (
+                    <li
+                      key={`${p.docId}-${i}`}
+                      draggable={canReorder}
+                      onDragStart={e => { if (!canReorder) return; setDragIdx(i); e.dataTransfer.effectAllowed = 'move' }}
+                      onDragOver={e => { if (!canReorder || dragIdx === null) return; e.preventDefault(); setDragOverIdx(i) }}
+                      onDragLeave={() => { if (dragOverIdx === i) setDragOverIdx(null) }}
+                      onDrop={e => {
+                        e.preventDefault()
+                        if (dragIdx !== null && dragIdx !== i) movePdf(dragIdx, i)
+                        setDragIdx(null); setDragOverIdx(null)
+                      }}
+                      onDragEnd={() => { setDragIdx(null); setDragOverIdx(null) }}
+                      className={`${styles.fileRow} ${dragIdx === i ? styles.fileRowDragging : ''} ${dragOverIdx === i && dragIdx !== i ? styles.fileRowDragOver : ''}`}
+                    >
+                      {canReorder && <span className={styles.dragGrip} title="Drag to reorder">⋮⋮</span>}
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#dc2626" strokeWidth="1.8">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                        <polyline points="14 2 14 8 20 8"/>
+                      </svg>
+                      <span className={styles.fileName}>{p.name}</span>
+                      <span className={styles.fileMeta}>{p.pageCount}p · {fmtSize(p.bytes.length)}</span>
+                      {canReorder && (
+                        <span className={styles.reorderBtns}>
+                          <button
+                            type="button"
+                            className={styles.moveBtn}
+                            disabled={i === 0}
+                            onClick={() => movePdf(i, i - 1)}
+                            title="Move up"
+                            aria-label="Move up"
+                          >↑</button>
+                          <button
+                            type="button"
+                            className={styles.moveBtn}
+                            disabled={i === pdfs.length - 1}
+                            onClick={() => movePdf(i, i + 1)}
+                            title="Move down"
+                            aria-label="Move down"
+                          >↓</button>
+                        </span>
+                      )}
+                      <button className={styles.removeBtn} onClick={() => removePdf(i)} aria-label="Remove">×</button>
+                    </li>
+                  )
+                })}
               </ul>
               {isMulti && (
                 <label className={styles.addMoreBtn}>
@@ -420,7 +500,47 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
 
           {loading && <p className={styles.hint}>Opening PDF…</p>}
           {pdfError && <p className={styles.errMsg}>{pdfError}</p>}
-          {firstPdf && <p className={styles.hint}>{firstPdf.pageCount} page{firstPdf.pageCount !== 1 ? 's' : ''} detected</p>}
+          {firstPdf && (
+            <p className={styles.hint}>
+              {isMulti
+                ? `${pdfs.length} PDF${pdfs.length !== 1 ? 's' : ''} · ${pdfs.reduce((s, p) => s + p.pageCount, 0)} total pages`
+                : `${firstPdf.pageCount} page${firstPdf.pageCount !== 1 ? 's' : ''} detected`}
+            </p>
+          )}
+
+          {/* ── Output preview in the wide left space ── */}
+          {result && previewIndex !== null && result.files[previewIndex] && (() => {
+            const pf = result.files[previewIndex]
+            const pKind = previewKind(pf.mime)
+            const pName = fileNameFor(previewIndex, pf.name)
+            return (
+              <div className={styles.previewPanel}>
+                <div className={styles.previewHeader}>
+                  <span className={styles.previewTitle}>Preview: <strong>{pName}</strong></span>
+                  <button
+                    type="button"
+                    className={styles.previewCloseBtn}
+                    onClick={() => setPreviewIndex(null)}
+                    aria-label="Close preview"
+                  >
+                    ✕ Close preview
+                  </button>
+                </div>
+                {pKind === 'text' && (
+                  <TextPreviewPanel text={new TextDecoder().decode(pf.bytes)} />
+                )}
+                {pKind === 'image' && previewUrl && (
+                  <ImagePreviewPanel items={[{ name: pName, url: previewUrl, meta: fmtSize(pf.bytes.length) }]} />
+                )}
+                {pKind === 'pdf' && (
+                  <PdfResultPreview bytes={pf.bytes} fileName={pName} />
+                )}
+                {pKind === 'none' && (
+                  <p className={styles.previewNone}>Preview not available for this file type — download to view.</p>
+                )}
+              </div>
+            )
+          })()}
 
           {showPagePreview && (
             <PagePreview
@@ -601,7 +721,7 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
 
           {/* ── Run button ── */}
           <button className={styles.runBtn} disabled={!canRun} onClick={run}>
-            {running ? 'Processing…' : meta.label + ' →'}
+            {running ? 'Processing…' : alreadyDone ? (opId === 'merge' ? '✓ Merged' : '✓ Complete') : meta.label + ' →'}
           </button>
 
           {running && <div className={styles.progressBar}><div className={styles.progressFill} /></div>}
@@ -643,43 +763,75 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
                 {result.files.map((f, i) => {
                   const kind = previewKind(f.mime)
                   const open = previewIndex === i
+                  const currentName = fileNameFor(i, f.name)
                   return (
-                    <div key={i}>
-                      <div className={styles.resultFile}>
-                        <span className={styles.resultFileName}>{f.name}</span>
+                    <div key={i} className={styles.resultFile}>
+                      <div className={styles.resultFileTop}>
+                        <EditableFileName
+                          value={currentName}
+                          onChange={next => setCustomNames(prev => ({ ...prev, [i]: next }))}
+                          ariaLabel={`File name for output ${i + 1}`}
+                        />
                         <span className={styles.resultFileSize}>{fmtSize(f.bytes.length)}</span>
+                      </div>
+                      <div className={styles.resultFileActions}>
                         {kind !== 'none' && (
                           <button
-                            className={styles.previewBtn}
+                            type="button"
+                            className={`${styles.previewBtn} ${open ? styles.previewBtnActive : ''}`}
                             onClick={() => setPreviewIndex(open ? null : i)}
-                          >{open ? '✕ Close' : '👁 Preview'}</button>
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                              {open ? (
+                                <>
+                                  <line x1="18" y1="6" x2="6" y2="18" />
+                                  <line x1="6" y1="6" x2="18" y2="18" />
+                                </>
+                              ) : (
+                                <>
+                                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                  <circle cx="12" cy="12" r="3" />
+                                </>
+                              )}
+                            </svg>
+                            <span>{open ? 'Close' : 'Preview'}</span>
+                          </button>
                         )}
-                        <button className={styles.resultDl} onClick={() => dl(f.bytes, f.name, f.mime)}>↓ Download</button>
+                        <button
+                          type="button"
+                          className={styles.resultDl}
+                          onClick={() => dl(f.bytes, currentName, f.mime)}
+                        >
+                          <svg className={styles.dlArrow} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                            <polyline points="7 10 12 15 17 10" />
+                            <line x1="12" y1="15" x2="12" y2="3" />
+                          </svg>
+                          <span>Download</span>
+                        </button>
                       </div>
-                      {open && (
-                        <div className={styles.previewPanel}>
-                          {kind === 'text' && (
-                            <pre className={styles.previewText}>{new TextDecoder().decode(f.bytes)}</pre>
-                          )}
-                          {kind === 'image' && previewUrl && (
-                            <img className={styles.previewImg} src={previewUrl} alt={f.name} />
-                          )}
-                          {kind === 'pdf' && (
-                            <PdfResultPreview bytes={f.bytes} fileName={f.name} />
-                          )}
-                          {kind === 'none' && (
-                            <p className={styles.previewNone}>Preview not available for this file type — download to view.</p>
-                          )}
-                        </div>
-                      )}
                     </div>
                   )
                 })}
               </div>
+              {result.files.length > 1 && (
+                <div className={styles.zipRow}>
+                  <EditableFileName
+                    value={zipName}
+                    onChange={setCustomZipName}
+                    ariaLabel="ZIP archive file name"
+                  />
+                </div>
+              )}
               <div className={styles.resultActions}>
                 {result.files.length > 1 && (
                   <button className={styles.downloadAllBtn} onClick={downloadAll}>
-                    ↓ Download all as ZIP
+                    <svg className={styles.dlArrow} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                    <span>Download all as ZIP</span>
                   </button>
                 )}
                 <button className={styles.undoBtn} onClick={undo}>↺ Undo / try again</button>

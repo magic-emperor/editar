@@ -100,8 +100,35 @@ export async function extractNativeText(
     items.push({ str, x, y, w, h, baseline, fontName: raw.fontName, source: 'native' })
   }
 
+  // Inspect operator list once to detect raster images (for hybrid image+text OCR) and warm fonts.
+  let hasImage = false
+  try {
+    const key = `${docId}:${pageIndex}`
+    const opList = await page.getOperatorList()
+    opListDone.add(key)
+    const ops = pdfjsLib.OPS
+    for (const fn of opList.fnArray) {
+      if (
+        fn === ops.paintImageXObject ||
+        fn === ops.paintInlineImageXObject ||
+        fn === ops.paintImageMaskXObject ||
+        fn === ops.paintImageXObjectRepeat
+      ) {
+        hasImage = true
+        break
+      }
+    }
+  } catch { /* non-fatal: fall back to text-count heuristic */ }
+
   const source: PageTextLayer['source'] = charCount < EMPTY_TEXT_THRESHOLD ? 'empty' : 'native'
-  return { items: source === 'empty' ? [] : items, source, pageWidth, pageHeight }
+  return {
+    items: source === 'empty' ? [] : items,
+    source,
+    pageWidth,
+    pageHeight,
+    hasImage,
+    nativeChars: charCount,
+  }
 }
 
 // ─── Embedded font reuse (Phase 3.1) ────────────────────────────────────────────

@@ -20,7 +20,7 @@ export type PdfOpRequest =
   | { op: 'watermark'; file: Uint8Array; text: string; opacity: number; position: WatermarkPos }
   | { op: 'pageNumbers'; file: Uint8Array; startAt: number; position: 'bottom-center' | 'bottom-right' }
   | { op: 'editPage'; file: Uint8Array; edits: EditOp[] }
-  | { op: 'imagesToPdf'; images: { bytes: Uint8Array; mime: string }[] }
+  | { op: 'imagesToPdf'; images: { bytes: Uint8Array; mime: string }[]; pageSize?: 'fit' | 'a4' | 'letter' }
 
 // Single-result ops return Uint8Array; split returns Uint8Array[]
 export async function execOp(req: PdfOpRequest): Promise<Uint8Array | Uint8Array[]> {
@@ -35,7 +35,7 @@ export async function execOp(req: PdfOpRequest): Promise<Uint8Array | Uint8Array
     case 'watermark':   return addWatermark(req.file, req.text, req.opacity, req.position)
     case 'pageNumbers': return addPageNumbers(req.file, req.startAt, req.position)
     case 'editPage':    return editPage(req.file, req.edits)
-    case 'imagesToPdf': return imagesToPdf(req.images)
+    case 'imagesToPdf': return imagesToPdf(req.images, req.pageSize)
   }
 }
 
@@ -295,8 +295,32 @@ async function addPageNumbers(
   return save(doc)
 }
 
+interface PageBox { x: number; y: number; width: number; height: number }
+
+// Convert visual top-left CropBox coordinates (from EditLayer / PDFium) back to
+// unrotated PDF user-space coordinates, accounting for CropBox offset & /Rotate.
+function visualToPdfPoint(vx: number, vy: number, crop: PageBox, rotAngle: number): { x: number; y: number } {
+  switch (rotAngle) {
+    case 90:  return { x: crop.x + vy, y: crop.y + vx }
+    case 180: return { x: crop.x + crop.width - vx, y: crop.y + vy }
+    case 270: return { x: crop.x + crop.width - vy, y: crop.y + crop.height - vx }
+    default:  return { x: crop.x + vx, y: crop.y + crop.height - vy }
+  }
+}
+
+function visualRectToPdfRect(
+  vx: number, vy: number, vw: number, vh: number, crop: PageBox, rotAngle: number,
+): PageBox {
+  const p1 = visualToPdfPoint(vx, vy, crop, rotAngle)
+  const p2 = visualToPdfPoint(vx + vw, vy + vh, crop, rotAngle)
+  const minX = Math.min(p1.x, p2.x)
+  const minY = Math.min(p1.y, p2.y)
+  return { x: minX, y: minY, width: Math.abs(p2.x - p1.x), height: Math.abs(p2.y - p1.y) }
+}
+
 // Apply pending edits by redact-and-redraw. Edit geometry is in point space with a
-// top-left origin; pdf-lib uses a bottom-left origin, so y is flipped per page.
+// top-left origin; pdf-lib uses a bottom-left origin, so coordinates are transformed
+// per page CropBox and Rotation.
 async function editPage(file: Uint8Array, edits: EditOp[]): Promise<Uint8Array> {
   const doc = await PDFDocument.load(file)
   assertUnencrypted(doc, 'edit')
@@ -307,11 +331,13 @@ async function editPage(file: Uint8Array, edits: EditOp[]): Promise<Uint8Array> 
   for (const e of edits) {
     const page = pages[e.page]
     if (!page) continue
-    const ph = page.getSize().height
+    const crop = page.getCropBox()
+    const rotAngle = ((page.getRotation().angle % 360) + 360) % 360
     const { x, y, w, h } = e.bbox
 
     if (e.kind === 'redact') {
-      page.drawRectangle({ x, y: ph - (y + h), width: w, height: h, color: rgb(...e.fill) })
+      const r = visualRectToPdfRect(x, y, w, h, crop, rotAngle)
+      page.drawRectangle({ x: r.x, y: r.y, width: r.width, height: r.height, color: rgb(...e.fill) })
       continue
     }
 
@@ -320,34 +346,80 @@ async function editPage(file: Uint8Array, edits: EditOp[]): Promise<Uint8Array> 
 
     // replace: cover the original first
     if (e.kind === 'replace') {
-      page.drawRectangle({ x, y: ph - (y + h), width: w, height: h, color: rgb(...e.bg) })
+      const cb = e.coverBox ?? e.bbox
+      const r = visualRectToPdfRect(cb.x, cb.y, cb.w, cb.h, crop, rotAngle)
+      page.drawRectangle({ x: r.x, y: r.y, width: r.width, height: r.height, color: rgb(...e.bg) })
     }
 
     // true-edit A3: use the real baseline captured from the source TextItem when we have
-    // one (replace/add from a click); only guess 0.8*size below the box top when we don't
-    // (e.g. a brand-new 'add' with no source item).
-    const baselineFromTop = e.baselineY ?? (y + size * 0.8)
-    page.drawText(e.newText, {
-      x: x + size * 0.04,
-      y: ph - baselineFromTop,
+    // one (replace/add from a click); otherwise estimate baseline matching top-aligned preview.
+    const baselineFromTop = e.baselineY ?? (y + size * 0.85)
+    const leftPad = e.kind === 'add' ? Math.min(2, size * 0.08) : size * 0.04
+    const pos = visualToPdfPoint(x + leftPad, baselineFromTop, crop, rotAngle)
+    const textOpts: Parameters<typeof page.drawText>[1] = {
+      x: pos.x,
+      y: pos.y,
       size,
       font,
       color: rgb(...e.style.color),
-    })
+      ...(rotAngle !== 0 ? { rotate: degrees(rotAngle) } : {}),
+    }
+    if (e.kind === 'add' || e.newText.includes('\n')) {
+      textOpts.maxWidth = Math.max(w - 4, size)
+      textOpts.lineHeight = size * 1.1
+    }
+    page.drawText(e.newText, textOpts)
+
+    if (e.style.strikethrough) {
+      const strikeY = baselineFromTop - size * 0.3
+      const sStart = visualToPdfPoint(x + leftPad, strikeY, crop, rotAngle)
+      const sWidth = Math.min(w, font.widthOfTextAtSize(e.newText.split('\n')[0] || '', size))
+      const sEnd = visualToPdfPoint(x + leftPad + sWidth, strikeY, crop, rotAngle)
+      page.drawLine({
+        start: sStart,
+        end: sEnd,
+        thickness: Math.max(0.75, size * 0.07),
+        color: rgb(...e.style.color),
+      })
+    }
   }
 
   return save(doc)
 }
 
-// Combine images into a PDF, one page per image (page sized to the image).
+// Combine images into a PDF, one page per image (fit to image dimensions or standard A4/Letter sheet).
 // Only PNG/JPEG reach here — other formats are transcoded to PNG on the main thread first.
-async function imagesToPdf(images: { bytes: Uint8Array; mime: string }[]): Promise<Uint8Array> {
+async function imagesToPdf(
+  images: { bytes: Uint8Array; mime: string }[],
+  pageSize: 'fit' | 'a4' | 'letter' = 'fit',
+): Promise<Uint8Array> {
   if (images.length === 0) throw new Error('No images to combine')
+  const PAGE_DIMS: Record<'a4' | 'letter', [number, number]> = {
+    a4: [595.28, 841.89],
+    letter: [612, 792],
+  }
+  const MARGIN = 24
   const doc = await PDFDocument.create()
   for (const img of images) {
     const embed = img.mime.includes('png') ? await doc.embedPng(img.bytes) : await doc.embedJpg(img.bytes)
-    const page = doc.addPage([embed.width, embed.height])
-    page.drawImage(embed, { x: 0, y: 0, width: embed.width, height: embed.height })
+    if (pageSize === 'fit') {
+      const page = doc.addPage([embed.width, embed.height])
+      page.drawImage(embed, { x: 0, y: 0, width: embed.width, height: embed.height })
+    } else {
+      const [pw, ph] = PAGE_DIMS[pageSize]
+      const page = doc.addPage([pw, ph])
+      const availW = pw - MARGIN * 2
+      const availH = ph - MARGIN * 2
+      const scale = Math.min(availW / Math.max(embed.width, 1), availH / Math.max(embed.height, 1))
+      const dw = embed.width * scale
+      const dh = embed.height * scale
+      page.drawImage(embed, {
+        x: (pw - dw) / 2,
+        y: (ph - dh) / 2,
+        width: dw,
+        height: dh,
+      })
+    }
   }
   return save(doc)
 }

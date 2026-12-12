@@ -60,6 +60,23 @@
 }
 .downloadBtn:hover { background: rgba(255,255,255,0.14); }
 
+.continueBtn {
+  display:       flex;
+  align-items:   center;
+  gap:           6px;
+  padding:       7px 15px;
+  border:        none;
+  border-radius: 7px;
+  background:    #2563eb;
+  color:         #ffffff;
+  font-size:     13px;
+  font-family:   system-ui, -apple-system, sans-serif;
+  font-weight:   600;
+  cursor:        pointer;
+  transition:    background 150ms, transform 120ms;
+}
+.continueBtn:hover { background: #1d4ed8; transform: translateY(-1px); }
+
 .applyBtn {
   display:       flex;
   align-items:   center;

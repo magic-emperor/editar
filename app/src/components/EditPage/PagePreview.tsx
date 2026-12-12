@@ -26,10 +26,11 @@ interface PageSlotProps {
   zoom:         number
   badgeInfo:    BadgeInfo
   isSplitAfter: boolean
+  rotation:     number
   registerEl:   (index: number, el: HTMLDivElement | null) => void
 }
 
-function PageSlot({ docId, index, size, fitWidth, zoom, badgeInfo, isSplitAfter, registerEl }: PageSlotProps) {
+function PageSlot({ docId, index, size, fitWidth, zoom, badgeInfo, isSplitAfter, rotation, registerEl }: PageSlotProps) {
   const [ready, setReady] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const elRef     = useRef<HTMLDivElement | null>(null)
@@ -72,7 +73,12 @@ function PageSlot({ docId, index, size, fitWidth, zoom, badgeInfo, isSplitAfter,
   return (
     <div ref={setRefs} className={styles.pageSlot} data-page-index={index}>
       <div className={styles.canvasBox}>
-        <canvas ref={canvasRef} className={styles.canvas} aria-label={`Page ${index + 1}`} />
+        <canvas
+          ref={canvasRef}
+          className={styles.canvas}
+          style={rotation !== 0 ? { transform: `rotate(${rotation}deg)`, transition: 'transform 150ms ease' } : undefined}
+          aria-label={`Page ${index + 1}`}
+        />
         {badgeInfo && (
           <span className={
             badgeInfo.kind === 'remove'  ? styles.badgeRemove  :
@@ -90,6 +96,7 @@ function PageSlot({ docId, index, size, fitWidth, zoom, badgeInfo, isSplitAfter,
 export function PagePreview({ docId, pageSizes, badge, splitAfter }: PagePreviewProps) {
   const [pageIndex, setPageIndex] = useState(0)
   const [zoom, setZoom]           = useState(100)
+  const [rotation, setRotation]   = useState(0)
   const [fitWidth, setFitWidth]   = useState(MAX_VIEWER_W)
   const scrollRef  = useRef<HTMLDivElement>(null)
   const slotElsRef = useRef<Map<number, HTMLDivElement>>(new Map())
@@ -151,9 +158,23 @@ export function PagePreview({ docId, pageSizes, badge, splitAfter }: PagePreview
   return (
     <div className={styles.viewer}>
       <div className={styles.zoomBar}>
-        <button className={styles.zoomBtn} onClick={zoomOut} disabled={zoom <= ZOOM_MIN} aria-label="Zoom out">−</button>
-        <span className={styles.zoomValue}>{zoom}%</span>
-        <button className={styles.zoomBtn} onClick={zoomIn} disabled={zoom >= ZOOM_MAX} aria-label="Zoom in">+</button>
+        <button className={styles.zoomBtn} onClick={() => scrollToPage(0)} disabled={pageIndex === 0} title="First page" aria-label="First page">⟪</button>
+        <button className={styles.zoomBtn} onClick={() => scrollToPage(Math.max(0, pageIndex - 1))} disabled={pageIndex === 0} title="Previous page" aria-label="Previous page">←</button>
+        <span className={styles.navCount}>Page {pageIndex + 1} / {pageCount}</span>
+        <button className={styles.zoomBtn} onClick={() => scrollToPage(Math.min(pageCount - 1, pageIndex + 1))} disabled={pageIndex >= pageCount - 1} title="Next page" aria-label="Next page">→</button>
+        <button className={styles.zoomBtn} onClick={() => scrollToPage(pageCount - 1)} disabled={pageIndex >= pageCount - 1} title="Last page" aria-label="Last page">⟫</button>
+        <span style={{ width: 1, height: 18, background: 'var(--hairline)', margin: '0 2px' }} />
+        <button className={styles.zoomBtn} onClick={zoomOut} disabled={zoom <= ZOOM_MIN} title="Zoom out" aria-label="Zoom out">−</button>
+        <button
+          className={styles.zoomValue}
+          onClick={() => { setZoom(100); setRotation(0) }}
+          title="Reset zoom & rotation"
+          style={{ cursor: 'pointer' }}
+        >
+          {zoom}%
+        </button>
+        <button className={styles.zoomBtn} onClick={zoomIn} disabled={zoom >= ZOOM_MAX} title="Zoom in" aria-label="Zoom in">+</button>
+        <button className={styles.zoomBtn} onClick={() => setRotation(r => (r + 90) % 360)} title="Rotate preview 90°" aria-label="Rotate preview">↻</button>
       </div>
 
       <div ref={scrollRef} className={styles.canvasWrap}>
@@ -167,6 +188,7 @@ export function PagePreview({ docId, pageSizes, badge, splitAfter }: PagePreview
             zoom={zoom}
             badgeInfo={badge ? badge(i) : null}
             isSplitAfter={splitAfter?.has(i) ?? false}
+            rotation={rotation}
             registerEl={registerEl}
           />
         ))}

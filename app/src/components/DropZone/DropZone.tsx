@@ -1,4 +1,4 @@
-import { useRef, useState, useCallback, type ReactElement, type DragEvent, type ChangeEvent } from 'react'
+import { useRef, useState, useCallback, useEffect, useMemo, type ReactElement, type DragEvent, type ChangeEvent } from 'react'
 import { PDFDocument } from 'pdf-lib'
 import { useFileStore } from '../../lib/fileStore'
 import { preloadEngine } from '../../lib/pdfEngine'
@@ -202,11 +202,13 @@ export function DropZone({ onOpenTool }: {
 }) {
   const { openFile } = useFileStore()
   const inputRef = useRef<HTMLInputElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const [over,  setOver]  = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy,  setBusy]  = useState(false)
   const [pendingEncrypted, setPendingEncrypted] = useState<{ file: File; bytes: Uint8Array } | null>(null)
   const [activeTab, setActiveTab] = useState<string>('all')
+  const [searchQuery, setSearchQuery] = useState('')
 
   const handleFile = useCallback(async (file: File) => {
     setError(null)
@@ -298,7 +300,39 @@ export function DropZone({ onOpenTool }: {
     if (el) el.scrollIntoView({ behavior: 'smooth' })
   }
 
-  // Filter groups depending on activeTab: 'all' shows all 22 tools, rest filter to specific category
+  // Keyboard shortcut: press '/' to focus tool search bar
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      e.preventDefault()
+      searchInputRef.current?.focus()
+      searchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const trimmedQuery = searchQuery.trim().toLowerCase()
+  const searchMatches = useMemo(() => {
+    if (!trimmedQuery) return []
+    const seen = new Set<string>()
+    const out: ToolDef[] = []
+    for (const g of CATEGORY_GROUPS) {
+      for (const t of g.tools) {
+        if (seen.has(t.id)) continue
+        const haystack = `${t.label} ${t.desc} ${t.action} ${t.badge}`.toLowerCase()
+        if (haystack.includes(trimmedQuery)) {
+          seen.add(t.id)
+          out.push(t)
+        }
+      }
+    }
+    return out
+  }, [trimmedQuery])
+
+  // Filter groups depending on activeTab: 'all' shows all tools, rest filter to specific category
   const visibleGroups = activeTab === 'all'
     ? CATEGORY_GROUPS
     : CATEGORY_GROUPS.filter(g => g.id === activeTab)
@@ -406,103 +440,181 @@ export function DropZone({ onOpenTool }: {
             <h2 className={styles.catalogTitle}>A tool for every to-do.</h2>
             <p className={styles.catalogSub}>Find the right tool. Get straight to work.</p>
           </div>
-          {/* <div className={styles.countBadge}>
-            [ 22 useful tools ]
-          </div> */}
+          <div className={styles.searchWrap}>
+            <svg className={styles.searchIcon} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <input
+              ref={searchInputRef}
+              type="text"
+              className={styles.searchInput}
+              placeholder="Search tools (e.g. Merge, Split, Compress, Word…)"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Escape') setSearchQuery('') }}
+              aria-label="Search tools by name"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                className={styles.searchClear}
+                onClick={() => { setSearchQuery(''); searchInputRef.current?.focus() }}
+                aria-label="Clear search"
+                title="Clear search"
+              >
+                ✕
+              </button>
+            ) : (
+              <kbd className={styles.searchHint} title="Press / to search">/</kbd>
+            )}
+          </div>
         </div>
 
-        {/* Category Tabs */}
-        <div className={styles.tabBar} role="tablist" aria-label="Tool categories">
-          <button
-            role="tab"
-            aria-selected={activeTab === 'all'}
-            className={`${styles.tabBtn} ${activeTab === 'all' ? styles.tabBtnActive : ''}`}
-            onClick={() => setActiveTab('all')}
-          >
-            All tools
-          </button>
-          <button
-            role="tab"
-            aria-selected={activeTab === 'popular'}
-            className={`${styles.tabBtn} ${activeTab === 'popular' ? styles.tabBtnActive : ''}`}
-            onClick={() => setActiveTab('popular')}
-          >
-            Popular
-          </button>
-          <button
-            role="tab"
-            aria-selected={activeTab === 'convert'}
-            className={`${styles.tabBtn} ${activeTab === 'convert' ? styles.tabBtnActive : ''}`}
-            onClick={() => setActiveTab('convert')}
-          >
-            Convert & export
-          </button>
-          <button
-            role="tab"
-            aria-selected={activeTab === 'organize'}
-            className={`${styles.tabBtn} ${activeTab === 'organize' ? styles.tabBtnActive : ''}`}
-            onClick={() => setActiveTab('organize')}
-          >
-            Organize PDF
-          </button>
-          <button
-            role="tab"
-            aria-selected={activeTab === 'annotate'}
-            className={`${styles.tabBtn} ${activeTab === 'annotate' ? styles.tabBtnActive : ''}`}
-            onClick={() => setActiveTab('annotate')}
-          >
-            View & annotate
-          </button>
-          <button
-            role="tab"
-            aria-selected={activeTab === 'beta'}
-            className={`${styles.tabBtn} ${activeTab === 'beta' ? styles.tabBtnActive : ''}`}
-            onClick={() => setActiveTab('beta')}
-          >
-            New in beta
-          </button>
-        </div>
+        {/* Category Tabs (hidden while actively filtering by search) */}
+        {!trimmedQuery && (
+          <div className={styles.tabBar} role="tablist" aria-label="Tool categories">
+            <button
+              role="tab"
+              aria-selected={activeTab === 'all'}
+              className={`${styles.tabBtn} ${activeTab === 'all' ? styles.tabBtnActive : ''}`}
+              onClick={() => setActiveTab('all')}
+            >
+              All tools
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'popular'}
+              className={`${styles.tabBtn} ${activeTab === 'popular' ? styles.tabBtnActive : ''}`}
+              onClick={() => setActiveTab('popular')}
+            >
+              Popular
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'convert'}
+              className={`${styles.tabBtn} ${activeTab === 'convert' ? styles.tabBtnActive : ''}`}
+              onClick={() => setActiveTab('convert')}
+            >
+              Convert & export
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'organize'}
+              className={`${styles.tabBtn} ${activeTab === 'organize' ? styles.tabBtnActive : ''}`}
+              onClick={() => setActiveTab('organize')}
+            >
+              Organize PDF
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'annotate'}
+              className={`${styles.tabBtn} ${activeTab === 'annotate' ? styles.tabBtnActive : ''}`}
+              onClick={() => setActiveTab('annotate')}
+            >
+              View & annotate
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'beta'}
+              className={`${styles.tabBtn} ${activeTab === 'beta' ? styles.tabBtnActive : ''}`}
+              onClick={() => setActiveTab('beta')}
+            >
+              New in beta
+            </button>
+          </div>
+        )}
 
-        {/* Tool Groups */}
-        <div className={styles.groupsWrap}>
-          {visibleGroups.map(group => (
-            <div key={group.id} className={styles.groupBlock}>
-              <div className={styles.groupHeader}>
-                <span className={styles.groupTitle}>{group.title}</span>
-                <span className={styles.groupSubtitle}>{group.subtitle}</span>
-              </div>
-
-              <div className={styles.cardGrid}>
-                {group.tools.map(tool => {
-                  const { Icon } = tool
-                  return (
-                    <button
-                      key={`${group.id}-${tool.id}`}
-                      className={styles.toolCard}
-                      onClick={() => {
-                        if (tool.id === 'view' || tool.id === 'annotate') {
-                          inputRef.current?.click()
-                        } else {
-                          onOpenTool(tool.id)
-                        }
-                      }}
-                      aria-label={`${tool.label}: ${tool.desc}`}
-                    >
-                      <div className={styles.cardTop}>
-                        <div className={styles.cardIconBox}>
-                          <Icon />
+        {/* Tool Groups or Search Results */}
+        {trimmedQuery ? (
+          <div className={styles.groupsWrap}>
+            {searchMatches.length > 0 ? (
+              <div className={styles.groupBlock}>
+                <div className={styles.groupHeader}>
+                  <span className={styles.groupTitle}>Search results</span>
+                  <span className={styles.groupSubtitle}>
+                    {searchMatches.length} tool{searchMatches.length === 1 ? '' : 's'} matching “{searchQuery.trim()}”
+                  </span>
+                </div>
+                <div className={styles.cardGrid}>
+                  {searchMatches.map(tool => {
+                    const { Icon } = tool
+                    return (
+                      <button
+                        key={`search-${tool.id}`}
+                        className={styles.toolCard}
+                        onClick={() => {
+                          if (tool.id === 'view' || tool.id === 'annotate') {
+                            inputRef.current?.click()
+                          } else {
+                            onOpenTool(tool.id)
+                          }
+                        }}
+                        aria-label={`${tool.label}: ${tool.desc}`}
+                      >
+                        <div className={styles.cardTop}>
+                          <div className={styles.cardIconBox}>
+                            <Icon />
+                          </div>
+                          <span className={styles.cardBadge}>{tool.badge}</span>
                         </div>
-                        <span className={styles.cardBadge}>{tool.badge}</span>
-                      </div>
-                      <div className={styles.cardLabel}>{tool.label}</div>
-                      <p className={styles.cardDesc}>{tool.desc}</p>
-                    </button>
-                  )
-                })}
+                        <div className={styles.cardLabel}>{tool.label}</div>
+                        <p className={styles.cardDesc}>{tool.desc}</p>
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ) : (
+              <div className={styles.searchEmpty}>
+                <p className={styles.searchEmptyText}>No tools found matching “{searchQuery.trim()}”.</p>
+                <button type="button" className={styles.searchEmptyBtn} onClick={() => setSearchQuery('')}>
+                  Clear search
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className={styles.groupsWrap}>
+            {visibleGroups.map(group => (
+              <div key={group.id} className={styles.groupBlock}>
+                <div className={styles.groupHeader}>
+                  <span className={styles.groupTitle}>{group.title}</span>
+                  <span className={styles.groupSubtitle}>{group.subtitle}</span>
+                </div>
+
+                <div className={styles.cardGrid}>
+                  {group.tools.map(tool => {
+                    const { Icon } = tool
+                    return (
+                      <button
+                        key={`${group.id}-${tool.id}`}
+                        className={styles.toolCard}
+                        onClick={() => {
+                          if (tool.id === 'view' || tool.id === 'annotate') {
+                            inputRef.current?.click()
+                          } else {
+                            onOpenTool(tool.id)
+                          }
+                        }}
+                        aria-label={`${tool.label}: ${tool.desc}`}
+                      >
+                        <div className={styles.cardTop}>
+                          <div className={styles.cardIconBox}>
+                            <Icon />
+                          </div>
+                          <span className={styles.cardBadge}>{tool.badge}</span>
+                        </div>
+                        <div className={styles.cardLabel}>{tool.label}</div>
+                        <p className={styles.cardDesc}>{tool.desc}</p>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* ── Privacy Callout Card ── */}
         <div className={styles.privacyCallout}>

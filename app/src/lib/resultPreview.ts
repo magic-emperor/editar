@@ -1,3 +1,9 @@
+export function splitFileName(name: string): { stem: string; ext: string } {
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0) return { stem: name, ext: '' }
+  return { stem: name.slice(0, dot), ext: name.slice(dot) }
+}
+
 export function dl(bytes: Uint8Array, name: string, mime = 'application/pdf') {
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime }))
   const a = Object.assign(document.createElement('a'), { href: url, download: name })

@@ -394,7 +394,129 @@
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  margin-bottom: 2rem;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  margin-bottom: 1.75rem;
+}
+
+.searchWrap {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: min(380px, 100%);
+  padding: 0.6rem 0.9rem;
+  background: #ffffff;
+  border: 1.5px solid #e7e5e4;
+  border-radius: 10px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.03);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.searchWrap:hover {
+  border-color: #d6d3d1;
+}
+
+.searchWrap:focus-within {
+  border-color: #993d31;
+  box-shadow: 0 0 0 3px rgba(153, 61, 49, 0.14);
+}
+
+.searchIcon {
+  color: #8c857f;
+  flex-shrink: 0;
+  transition: color 150ms ease;
+}
+
+.searchWrap:focus-within .searchIcon {
+  color: #993d31;
+}
+
+.searchInput {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: #1c1917;
+}
+
+.searchInput::placeholder {
+  color: #a8a29e;
+}
+
+.searchClear {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 50%;
+  background: #f5f5f4;
+  color: #57534e;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.searchClear:hover {
+  background: #faf2ee;
+  color: #993d31;
+}
+
+.searchHint {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #a8a29e;
+  background: #f5f5f4;
+  border: 1px solid #e7e5e4;
+  border-radius: 5px;
+  padding: 1px 6px;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.searchEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 2.5rem 1.5rem;
+  background: #ffffff;
+  border: 1px dashed #dedbd3;
+  border-radius: 14px;
+  text-align: center;
+}
+
+.searchEmptyText {
+  margin: 0;
+  font-size: 0.95rem;
+  color: #78716c;
+}
+
+.searchEmptyBtn {
+  padding: 0.45rem 1rem;
+  border: 1px solid #993d31;
+  border-radius: 8px;
+  background: #faf2ee;
+  color: #993d31;
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 130ms ease, color 130ms ease;
+}
+
+.searchEmptyBtn:hover {
+  background: #993d31;
+  color: #ffffff;
 }
 
 .catalogTitle {

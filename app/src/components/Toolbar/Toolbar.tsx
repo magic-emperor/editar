@@ -4,6 +4,7 @@ import { useEditStore } from '../../lib/editStore'
 import { runOp, splitDocument } from '../../lib/pdfEngine'
 import type { PdfOpRequest, WatermarkPos } from '../../lib/pdfOps'
 import { EditPanel } from './EditPanel'
+import { EditableFileName } from '../common/EditableFileName'
 import styles from './Toolbar.module.css'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -65,6 +66,8 @@ function ResultActions({
   result: OpResult; baseName: string; originalSize: number
 }) {
   const stem = baseName.replace(/\.pdf$/i, '')
+  const [singleName, setSingleName] = useState(`${stem}-modified.pdf`)
+  const [partNames, setPartNames] = useState<Record<number, string>>({})
 
   if (result.kind === 'multi') {
     const total = result.parts.reduce((s, p) => s + p.length, 0)
@@ -74,12 +77,22 @@ function ResultActions({
           {result.parts.length} parts · {humanSize(total)} total
         </p>
         <div className={styles.resultActions}>
-          {result.parts.map((part, i) => (
-            <button key={i} className={styles.resultBtn}
-              onClick={() => downloadBytes(part, `${stem}-part-${i + 1}.pdf`)}>
-              Download Part {i + 1} ({humanSize(part.length)})
-            </button>
-          ))}
+          {result.parts.map((part, i) => {
+            const pName = partNames[i] ?? `${stem}-part-${i + 1}.pdf`
+            return (
+              <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                <EditableFileName
+                  value={pName}
+                  onChange={next => setPartNames(prev => ({ ...prev, [i]: next }))}
+                  ariaLabel={`Part ${i + 1} file name`}
+                />
+                <button className={styles.resultBtn}
+                  onClick={() => downloadBytes(part, pName)}>
+                  Download Part {i + 1} ({humanSize(part.length)})
+                </button>
+              </div>
+            )
+          })}
         </div>
       </div>
     )
@@ -94,8 +107,13 @@ function ResultActions({
         {saved > 200 && ` · ${humanSize(originalSize)} → ${humanSize(bytes.length)}`}
       </p>
       <div className={styles.resultActions}>
+        <EditableFileName
+          value={singleName}
+          onChange={setSingleName}
+          ariaLabel="Download copy file name"
+        />
         <button className={styles.resultBtn}
-          onClick={() => downloadBytes(bytes, `${stem}-modified.pdf`)}>
+          onClick={() => downloadBytes(bytes, singleName)}>
           Download a copy
         </button>
       </div>
@@ -127,8 +145,8 @@ function MergePanel({ file, running, onRun }: PanelProps) {
     e.target.value = ''
   }
 
-  const handleRefresh = () => {
-    setExtras(prev => [...prev])
+  const handleReset = () => {
+    setExtras([])
   }
 
   const handleMerge = async () => {
@@ -140,7 +158,9 @@ function MergePanel({ file, running, onRun }: PanelProps) {
     <>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <p className={styles.panelTitle} style={{ margin: 0 }}>Merge PDFs</p>
-        <button className={styles.refreshBtn} onClick={handleRefresh} title="Refresh document list">↻ Refresh</button>
+        {extras.length > 0 && (
+          <button className={styles.refreshBtn} onClick={handleReset} title="Clear added documents">↻ Reset</button>
+        )}
       </div>
       <p className={styles.hint}>Current file is first. Add files to append.</p>
       {extras.length > 0 && (

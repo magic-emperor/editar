@@ -7,13 +7,16 @@ import type { PageSize } from '../../lib/pdfEngine'
 import { zipFiles } from '../../lib/zip'
 import {
   CONVERTERS,
-  type ConvertOptions, type ConvertResult,
+  type ConvertOptions, type ConvertResult, type ImagePdfPageSize,
 } from '../../lib/converters/registry'
 import { setOcrLanguage, getOcrLanguage } from '../../lib/ocr'
 import { OCR_LANGUAGES } from '../../lib/constants'
 import { clearTextLayerCache } from '../../lib/textLayer'
 import { dl, fmtSize, previewKind } from '../../lib/resultPreview'
 import { PdfResultPreview } from '../common/PdfResultPreview'
+import { ImagePreviewPanel } from '../common/ImagePreviewPanel'
+import { TextPreviewPanel } from '../common/TextPreviewPanel'
+import { EditableFileName } from '../common/EditableFileName'
 import { SiteFooter } from '../Footer/SiteFooter'
 import { DesignerCredit } from '../common/DesignerCredit'
 import styles from './ToolPage.module.css'
@@ -38,6 +41,11 @@ const RESIZE_OPTS  = [
   { label: '1280px',   value: 1280 },
   { label: '854px',    value: 854  },
 ]
+const PAGE_SIZE_OPTS: { label: string; value: ImagePdfPageSize }[] = [
+  { label: 'Original', value: 'fit' },
+  { label: 'A4',       value: 'a4' },
+  { label: 'Letter',   value: 'letter' },
+]
 
 // ── ToolPage ──────────────────────────────────────────────────────────────────
 
@@ -49,32 +57,46 @@ interface PdfInfo {
   pageSizes: PageSize[]
 }
 
+interface UploadedImage {
+  file: File
+  url:  string
+}
+
 type ServerStatus = 'checking' | 'ok' | 'offline'
 
 export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => void }) {
   const conv = CONVERTERS.find(c => c.id === toolId) ?? null
 
   // ── PDF state (for source: 'pdf' converters) ──
-  const [pdfInfo,    setPdfInfo]    = useState<PdfInfo | null>(null)
-  const [pdfLoading, setPdfLoading] = useState(false)
-  const [pdfDrag,    setPdfDrag]    = useState(false)
-  const [pdfError,   setPdfError]   = useState<string | null>(null)
+  const [pdfInfo,      setPdfInfo]      = useState<PdfInfo | null>(null)
+  const [pdfLoading,   setPdfLoading]   = useState(false)
+  const [pdfDrag,      setPdfDrag]      = useState(false)
+  const [pdfError,     setPdfError]     = useState<string | null>(null)
+  const [showInputPdfPreview, setShowInputPdfPreview] = useState(false)
 
   // ── Image / file state (for source: 'images' converters) ──
-  const [files,      setFiles]      = useState<File[]>([])
-  const [fileDrag,   setFileDrag]   = useState(false)
+  const [uploadedImages, setUploadedImages] = useState<UploadedImage[]>([])
+  const [inputImgIndex,  setInputImgIndex]  = useState(0)
+  const [dragIdx,        setDragIdx]        = useState<number | null>(null)
+  const [dragOverIdx,    setDragOverIdx]    = useState<number | null>(null)
+  const [fileDrag,       setFileDrag]       = useState(false)
+  const files = uploadedImages.map(u => u.file)
 
   // ── Options ──
   const [dpi,        setDpi]        = useState(200)
   const [quality,    setQuality]    = useState(0.82)
   const [format,     setFormat]     = useState<'png' | 'jpg' | 'webp'>('png')
   const [maxDim,     setMaxDim]     = useState<number | null>(null)
+  const [pageSize,   setPageSize]   = useState<ImagePdfPageSize>('fit')
   const [ocrLang,    setOcrLang]    = useState<string>(getOcrLanguage)
 
   // ── Run state ──
   const [running,   setRunning]    = useState(false)
   const [logs,      setLogs]       = useState<string[]>([])
   const [result,    setResult]     = useState<ConvertResult | null>(null)
+  const [lastRunSig, setLastRunSig] = useState<string | null>(null)
+  const [customNames, setCustomNames] = useState<Record<number, string>>({})
+  const [customZipName, setCustomZipName] = useState<string | null>(null)
   const [runError,  setRunError]   = useState<string | null>(null)
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
   const [previewUrl,   setPreviewUrl]   = useState<string | null>(null)
@@ -97,12 +119,21 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
     return () => clearInterval(id)
   }, [conv?.kind])
 
-  // Cleanup openDocument handles when PDF changes or component unmounts
+  // Cleanup openDocument handles & uploaded image URLs on unmount
+  const uploadedUrlsRef = useRef<string[]>([])
+  useEffect(() => {
+    uploadedUrlsRef.current = uploadedImages.map(u => u.url)
+  }, [uploadedImages])
   useEffect(() => {
     return () => {
       if (pdfInfo?.docId) closeDocument(pdfInfo.docId)
     }
   }, [pdfInfo?.docId])
+  useEffect(() => {
+    return () => {
+      uploadedUrlsRef.current.forEach(u => URL.revokeObjectURL(u))
+    }
+  }, [])
 
   // Render first-page thumbnail when a PDF is loaded
   const thumbRef = useRef<HTMLCanvasElement>(null)
@@ -144,7 +175,7 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
     }
     // Close old document if any
     if (pdfInfo?.docId) closeDocument(pdfInfo.docId)
-    setPdfLoading(true); setPdfError(null); setResult(null); setRunError(null); setLogs([])
+    setPdfLoading(true); setPdfError(null); setResult(null); setLastRunSig(null); setShowInputPdfPreview(false); setRunError(null); setLogs([])
     try {
       const bytes = new Uint8Array(await file.arrayBuffer())
       const { docId, pageCount, pageSizes } = await openDocument(bytes)
@@ -174,9 +205,44 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
 
   const addFiles = useCallback((fl: FileList | null) => {
     if (!fl?.length) return
-    setFiles(prev => conv?.multi ? [...prev, ...Array.from(fl)] : [fl[0]])
-    setResult(null); setRunError(null)
+    const nextItems = Array.from(fl).map(file => ({
+      file,
+      url: URL.createObjectURL(file),
+    }))
+    setUploadedImages(prev => {
+      if (conv?.multi) return [...prev, ...nextItems]
+      prev.forEach(u => URL.revokeObjectURL(u.url))
+      return [nextItems[0]]
+    })
+    setInputImgIndex(0)
+    setResult(null); setLastRunSig(null); setRunError(null)
   }, [conv?.multi])
+
+  const removeUploadedImage = (idx: number) => {
+    setUploadedImages(prev => {
+      const target = prev[idx]
+      if (target) URL.revokeObjectURL(target.url)
+      const next = prev.filter((_, j) => j !== idx)
+      setInputImgIndex(cur => Math.max(0, Math.min(cur, next.length - 1)))
+      return next
+    })
+  }
+
+  const moveUploadedImage = (from: number, to: number) => {
+    if (from === to || to < 0 || to >= uploadedImages.length) return
+    setUploadedImages(prev => {
+      const next = [...prev]
+      const [moved] = next.splice(from, 1)
+      next.splice(to, 0, moved)
+      return next
+    })
+    setInputImgIndex(cur => {
+      if (cur === from) return to
+      if (from < cur && to >= cur) return cur - 1
+      if (from > cur && to <= cur) return cur + 1
+      return cur
+    })
+  }
 
   const onFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     addFiles(e.target.files); e.target.value = ''
@@ -194,14 +260,44 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
 
   const ts = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
+  const currentSig = JSON.stringify({
+    toolId,
+    pdf: pdfInfo ? `${pdfInfo.name}:${pdfInfo.bytes.length}` : null,
+    files: files.map(f => `${f.name}:${f.size}`),
+    dpi, quality, format, maxDim, pageSize, ocrLang,
+  })
+
+  const defaultZipName = `${pdfInfo?.name.replace(/\.pdf$/i, '') ?? files[0]?.name.replace(/\.[^.]+$/, '') ?? 'converted'}-files.zip`
+  const zipName = customZipName ?? defaultZipName
+  const fileNameFor = (i: number, fallback: string) => customNames[i] ?? fallback
+
+  const resetAll = () => {
+    if (pdfInfo?.docId) closeDocument(pdfInfo.docId)
+    setPdfInfo(null)
+    setPdfError(null)
+    setShowInputPdfPreview(false)
+    setUploadedImages(prev => {
+      prev.forEach(u => URL.revokeObjectURL(u.url))
+      return []
+    })
+    setInputImgIndex(0)
+    setResult(null)
+    setLastRunSig(null)
+    setCustomNames({})
+    setCustomZipName(null)
+    setRunError(null)
+    setLogs([])
+    setPreviewIndex(null)
+  }
+
   const run = async () => {
     if (!conv?.run) return
-    setRunning(true); setRunError(null); setResult(null); setLogs([]); setPreviewIndex(null)
+    setRunning(true); setRunError(null); setResult(null); setLastRunSig(null); setLogs([]); setPreviewIndex(null); setCustomNames({}); setCustomZipName(null)
     setLogs([`[${ts()}] Initialising ${conv.label}…`])
     try {
       if (conv.options.includes('ocrLanguage')) await setOcrLanguage(ocrLang)
       const opts: ConvertOptions = {
-        scale: dpi / 72, quality, format, maxDim,
+        scale: dpi / 72, quality, format, maxDim, pageSize,
         serverUrl: DEFAULT_SERVER,
         onProgress: (_done, _total, msg) => {
           setLogs(prev => [...prev, `[${ts()}] ${msg}`])
@@ -213,6 +309,7 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
       const res = await conv.run(input, opts)
       setLogs(prev => [...prev, `[${ts()}] ✓ Done — ${res.files.length} file(s) ready.`])
       setResult(res)
+      setLastRunSig(currentSig)
     } catch (e) {
       const msg = String(e).replace(/^Error:\s*/, '')
       setLogs(prev => [...prev, `[${ts()}] ✗ ${msg}`])
@@ -224,16 +321,22 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
 
   const downloadAll = () => {
     if (!result) return
-    if (result.files.length === 1) { const f = result.files[0]; dl(f.bytes, f.name, f.mime); return }
-    const zip = zipFiles(result.files)
-    dl(zip, (pdfInfo?.name.replace(/\.pdf$/i, '') ?? files[0]?.name.replace(/\.[^.]+$/, '') ?? 'converted') + '-files.zip', 'application/zip')
+    if (result.files.length === 1) {
+      const f = result.files[0]
+      dl(f.bytes, fileNameFor(0, f.name), f.mime)
+      return
+    }
+    const renamed = result.files.map((f, i) => ({ ...f, name: fileNameFor(i, f.name) }))
+    const zip = zipFiles(renamed)
+    dl(zip, zipName, 'application/zip')
   }
 
   // ── Ready check ───────────────────────────────────────────────────────────
 
   const hasInput = conv?.source === 'pdf' ? !!pdfInfo : files.length > 0
   const cloudOk  = conv?.kind !== 'cloud' || serverStatus === 'ok'
-  const canRun   = !running && hasInput && cloudOk && !!conv?.run
+  const alreadyDone = !!result && lastRunSig === currentSig
+  const canRun   = !running && !alreadyDone && hasInput && cloudOk && !!conv?.run
 
   // ── Options flags ─────────────────────────────────────────────────────────
 
@@ -241,8 +344,9 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
   const showDpi      = conv?.options.includes('scale')
   const showQuality  = conv?.options.includes('quality') && (format === 'jpg' || format === 'webp')
   const showResize   = conv?.options.includes('resize')
+  const showPageSize = conv?.options.includes('pageSize')
   const showOcrLang  = conv?.options.includes('ocrLanguage')
-  const hasOptions   = showFormat || showDpi || showQuality || showResize || showOcrLang
+  const hasOptions   = showFormat || showDpi || showQuality || showResize || showPageSize || showOcrLang
 
   if (!conv) {
     return (
@@ -291,11 +395,23 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
       {/* ── Body ── */}
       <div className={styles.body}>
 
-        {/* ── LEFT: Upload ── */}
+        {/* ── LEFT: Upload + Wide Preview ── */}
         <section className={styles.uploadSection}>
-          <h2 className={styles.sectionLabel}>
-            {conv.source === 'pdf' ? 'Upload PDF' : 'Upload Files'}
-          </h2>
+          <div className={styles.sectionHeaderRow}>
+            <h2 className={styles.sectionLabel} style={{ margin: 0 }}>
+              {conv.source === 'pdf' ? 'Upload PDF' : 'Upload Files'}
+            </h2>
+            {(pdfInfo || files.length > 0 || result) && (
+              <button
+                type="button"
+                className={styles.refreshBtn}
+                onClick={resetAll}
+                title="Clear uploaded files and results to start fresh"
+              >
+                <span className={styles.refreshIcon}>↻</span> Reset
+              </button>
+            )}
+          </div>
 
           {conv.source === 'pdf' ? (
             // PDF upload drop zone
@@ -353,6 +469,32 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
                 )}
               </label>
               {pdfError && <p className={styles.inputError}>{pdfError}</p>}
+              {pdfInfo && (
+                <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+                  <button
+                    type="button"
+                    className={styles.inputPreviewToggle}
+                    onClick={() => setShowInputPdfPreview(v => !v)}
+                  >
+                    {showInputPdfPreview ? '✕ Hide input PDF preview' : '👁 Preview input PDF'}
+                  </button>
+                </div>
+              )}
+              {pdfInfo && showInputPdfPreview && (
+                <div className={styles.previewPanel}>
+                  <div className={styles.previewHeader}>
+                    <span className={styles.previewTitle}>Input PDF: <strong>{pdfInfo.name}</strong></span>
+                    <button
+                      type="button"
+                      className={styles.previewCloseBtn}
+                      onClick={() => setShowInputPdfPreview(false)}
+                    >
+                      ✕ Close
+                    </button>
+                  </div>
+                  <PdfResultPreview bytes={pdfInfo.bytes} fileName={pdfInfo.name} />
+                </div>
+              )}
             </>
           ) : (
             // Image / file upload
@@ -392,34 +534,83 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
 
               {files.length > 0 && (
                 <>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '0.5rem 0 0.25rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '0.65rem 0 0.25rem' }}>
                     <span style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)', fontWeight: 600 }}>Uploaded files ({files.length})</span>
-                    <button
-                      type="button"
-                      onClick={() => setFiles(prev => [...prev])}
-                      style={{
-                        fontSize: '0.75rem',
-                        padding: '0.15rem 0.5rem',
-                        border: '1px solid var(--hairline)',
-                        borderRadius: 'var(--radius-control)',
-                        background: 'var(--paper-bg)',
-                        color: 'var(--ink-secondary)',
-                        cursor: 'pointer',
-                      }}
-                      title="Refresh file list"
-                    >
-                      ↻ Refresh
-                    </button>
                   </div>
                   <ul className={styles.fileList}>
-                    {files.map((f, i) => (
-                      <li key={i} className={styles.fileRow}>
-                        <span className={styles.fileRowName}>{f.name}</span>
-                        <span className={styles.fileRowSize}>{fmtSize(f.size)}</span>
-                        <button className={styles.removeBtn} onClick={() => setFiles(p => p.filter((_, j) => j !== i))} aria-label="Remove">×</button>
-                      </li>
-                    ))}
+                    {uploadedImages.map((item, i) => {
+                      const canReorder = !!conv.multi && uploadedImages.length > 1
+                      return (
+                        <li
+                          key={`${item.file.name}-${item.file.size}-${i}`}
+                          draggable={canReorder}
+                          onDragStart={e => { if (!canReorder) return; setDragIdx(i); e.dataTransfer.effectAllowed = 'move' }}
+                          onDragOver={e => { if (!canReorder || dragIdx === null) return; e.preventDefault(); setDragOverIdx(i) }}
+                          onDragLeave={() => { if (dragOverIdx === i) setDragOverIdx(null) }}
+                          onDrop={e => {
+                            e.preventDefault()
+                            if (dragIdx !== null && dragIdx !== i) moveUploadedImage(dragIdx, i)
+                            setDragIdx(null); setDragOverIdx(null)
+                          }}
+                          onDragEnd={() => { setDragIdx(null); setDragOverIdx(null) }}
+                          className={`${styles.fileRow} ${i === inputImgIndex ? styles.fileRowActive : ''} ${dragIdx === i ? styles.fileRowDragging : ''} ${dragOverIdx === i && dragIdx !== i ? styles.fileRowDragOver : ''}`}
+                          onClick={() => setInputImgIndex(i)}
+                          style={{ cursor: 'pointer' }}
+                        >
+                          {canReorder && <span className={styles.dragGrip} title="Drag to reorder">⋮⋮</span>}
+                          {item.file.type.startsWith('image/') && (
+                            <img src={item.url} alt="" className={styles.fileRowThumb} />
+                          )}
+                          <span className={styles.fileRowName}>{item.file.name}</span>
+                          <span className={styles.fileRowSize}>{fmtSize(item.file.size)}</span>
+                          {canReorder && (
+                            <span className={styles.reorderBtns}>
+                              <button
+                                type="button"
+                                className={styles.moveBtn}
+                                disabled={i === 0}
+                                onClick={e => { e.stopPropagation(); moveUploadedImage(i, i - 1) }}
+                                title="Move up"
+                                aria-label="Move up"
+                              >↑</button>
+                              <button
+                                type="button"
+                                className={styles.moveBtn}
+                                disabled={i === uploadedImages.length - 1}
+                                onClick={e => { e.stopPropagation(); moveUploadedImage(i, i + 1) }}
+                                title="Move down"
+                                aria-label="Move down"
+                              >↓</button>
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className={styles.removeBtn}
+                            onClick={e => { e.stopPropagation(); removeUploadedImage(i) }}
+                            aria-label="Remove"
+                          >×</button>
+                        </li>
+                      )
+                    })}
                   </ul>
+
+                  {/* ── Pre-conversion input image preview with zoom/rotate/expand ── */}
+                  {uploadedImages.some(u => u.file.type.startsWith('image/')) && !(result && previewIndex !== null) && (
+                    <div className={styles.previewPanel}>
+                      <div className={styles.previewHeader}>
+                        <span className={styles.previewTitle}>
+                          Input Preview: <strong>{uploadedImages[inputImgIndex]?.file.name ?? uploadedImages[0].file.name}</strong>
+                        </span>
+                      </div>
+                      <ImagePreviewPanel
+                        items={uploadedImages
+                          .filter(u => u.file.type.startsWith('image/'))
+                          .map(u => ({ name: u.file.name, url: u.url, meta: fmtSize(u.file.size) }))}
+                        activeIndex={inputImgIndex}
+                        onIndexChange={setInputImgIndex}
+                      />
+                    </div>
+                  )}
                 </>
               )}
             </>
@@ -431,6 +622,40 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
               Local server not running — start <code>server/start.bat</code> first.
             </div>
           )}
+
+          {/* ── Output preview in the wide left space ── */}
+          {result && previewIndex !== null && result.files[previewIndex] && (() => {
+            const pf = result.files[previewIndex]
+            const pKind = previewKind(pf.mime)
+            const pName = fileNameFor(previewIndex, pf.name)
+            return (
+              <div className={styles.previewPanel}>
+                <div className={styles.previewHeader}>
+                  <span className={styles.previewTitle}>Preview: <strong>{pName}</strong></span>
+                  <button
+                    type="button"
+                    className={styles.previewCloseBtn}
+                    onClick={() => setPreviewIndex(null)}
+                    aria-label="Close preview"
+                  >
+                    ✕ Close preview
+                  </button>
+                </div>
+                {pKind === 'text' && (
+                  <TextPreviewPanel text={new TextDecoder().decode(pf.bytes)} />
+                )}
+                {pKind === 'image' && previewUrl && (
+                  <ImagePreviewPanel items={[{ name: pName, url: previewUrl, meta: fmtSize(pf.bytes.length) }]} />
+                )}
+                {pKind === 'pdf' && (
+                  <PdfResultPreview bytes={pf.bytes} fileName={pName} />
+                )}
+                {pKind === 'none' && (
+                  <p className={styles.previewNone}>Preview not available for this file type — download to view.</p>
+                )}
+              </div>
+            )
+          })()}
         </section>
 
         {/* ── RIGHT: Options + Run + Output ── */}
@@ -472,6 +697,19 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
                   <div className={styles.pills}>
                     {QUALITY_OPTS.map(o => (
                       <button key={o.value} className={`${styles.pill} ${quality === o.value ? styles.pillActive : ''}`} onClick={() => setQuality(o.value)}>
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {showPageSize && (
+                <div className={styles.optRow}>
+                  <span className={styles.optLabel}>Page size</span>
+                  <div className={styles.pills}>
+                    {PAGE_SIZE_OPTS.map(o => (
+                      <button key={o.value} className={`${styles.pill} ${pageSize === o.value ? styles.pillActive : ''}`} onClick={() => setPageSize(o.value)}>
                         {o.label}
                       </button>
                     ))}
@@ -523,6 +761,8 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
           >
             {running ? (
               <><span className={styles.spinner} /> Converting…</>
+            ) : alreadyDone ? (
+              `✓ Converted`
             ) : (
               `Convert →`
             )}
@@ -575,43 +815,75 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
                 {result.files.map((f, i) => {
                   const kind = previewKind(f.mime)
                   const open = previewIndex === i
+                  const currentName = fileNameFor(i, f.name)
                   return (
-                    <div key={i}>
-                      <div className={styles.resultFile}>
-                        <span className={styles.resultFileName}>{f.name}</span>
+                    <div key={i} className={styles.resultFile}>
+                      <div className={styles.resultFileTop}>
+                        <EditableFileName
+                          value={currentName}
+                          onChange={next => setCustomNames(prev => ({ ...prev, [i]: next }))}
+                          ariaLabel={`File name for output ${i + 1}`}
+                        />
                         <span className={styles.resultFileSize}>{fmtSize(f.bytes.length)}</span>
+                      </div>
+                      <div className={styles.resultFileActions}>
                         {kind !== 'none' && (
                           <button
-                            className={styles.previewBtn}
+                            type="button"
+                            className={`${styles.previewBtn} ${open ? styles.previewBtnActive : ''}`}
                             onClick={() => setPreviewIndex(open ? null : i)}
-                          >{open ? '✕ Close' : '👁 Preview'}</button>
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                              {open ? (
+                                <>
+                                  <line x1="18" y1="6" x2="6" y2="18" />
+                                  <line x1="6" y1="6" x2="18" y2="18" />
+                                </>
+                              ) : (
+                                <>
+                                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                  <circle cx="12" cy="12" r="3" />
+                                </>
+                              )}
+                            </svg>
+                            <span>{open ? 'Close' : 'Preview'}</span>
+                          </button>
                         )}
-                        <button className={styles.resultDl} onClick={() => dl(f.bytes, f.name, f.mime)}>↓ Download</button>
+                        <button
+                          type="button"
+                          className={styles.resultDl}
+                          onClick={() => dl(f.bytes, currentName, f.mime)}
+                        >
+                          <svg className={styles.dlArrow} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                            <polyline points="7 10 12 15 17 10" />
+                            <line x1="12" y1="15" x2="12" y2="3" />
+                          </svg>
+                          <span>Download</span>
+                        </button>
                       </div>
-                      {open && (
-                        <div className={styles.previewPanel}>
-                          {kind === 'text' && (
-                            <pre className={styles.previewText}>{new TextDecoder().decode(f.bytes)}</pre>
-                          )}
-                          {kind === 'image' && previewUrl && (
-                            <img className={styles.previewImg} src={previewUrl} alt={f.name} />
-                          )}
-                          {kind === 'pdf' && (
-                            <PdfResultPreview bytes={f.bytes} fileName={f.name} />
-                          )}
-                          {kind === 'none' && (
-                            <p className={styles.previewNone}>Preview not available for this file type — download to view.</p>
-                          )}
-                        </div>
-                      )}
                     </div>
                   )
                 })}
               </div>
               {result.files.length > 1 && (
-                <button className={styles.downloadAllBtn} onClick={downloadAll}>
-                  ↓ Download all as ZIP
-                </button>
+                <>
+                  <div className={styles.zipRow}>
+                    <EditableFileName
+                      value={zipName}
+                      onChange={setCustomZipName}
+                      ariaLabel="ZIP archive file name"
+                    />
+                  </div>
+                  <button className={styles.downloadAllBtn} onClick={downloadAll}>
+                    <svg className={styles.dlArrow} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                    <span>Download all as ZIP</span>
+                  </button>
+                </>
               )}
             </div>
           )}

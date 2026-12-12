@@ -3,13 +3,17 @@ import {
   type DragEvent, type ChangeEvent,
 } from 'react'
 import { useFileStore } from '../../lib/fileStore'
-import { openDocument, renderPage, closeDocument } from '../../lib/pdfEngine'
+import { openDocument } from '../../lib/pdfEngine'
 import { zipFiles } from '../../lib/zip'
 import {
   CONVERTERS,
-  type Converter, type ConvertResult, type ConvertOptions,
+  type Converter, type ConvertResult, type ConvertOptions, type ImagePdfPageSize,
 } from '../../lib/converters/registry'
 import { TRANSLATE_SOURCE_LANGS, TRANSLATE_TARGET_LANGS } from '../../lib/constants'
+import { EditableFileName } from '../common/EditableFileName'
+import { PdfResultPreview } from '../common/PdfResultPreview'
+import { ImagePreviewPanel } from '../common/ImagePreviewPanel'
+import { TextPreviewPanel } from '../common/TextPreviewPanel'
 import styles from './ConvertHub.module.css'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -48,6 +52,11 @@ const RESIZE_PRESETS = [
   { label: 'HD',       value: 1280,                  hint: '1280px max' },
   { label: 'SD',       value: 854,                   hint: '854px max' },
 ]
+const PAGE_SIZE_PRESETS: { label: string; value: ImagePdfPageSize; hint: string }[] = [
+  { label: 'Original', value: 'fit',    hint: 'Match image' },
+  { label: 'A4',       value: 'a4',     hint: '210 × 297 mm' },
+  { label: 'Letter',   value: 'letter', hint: '8.5 × 11 in' },
+]
 
 const DEFAULT_SERVER = import.meta.env.VITE_API_URL ?? 'http://localhost:5050'
 const CONSENT_KEY    = 'ld_cloud_consent_dismissed'
@@ -63,58 +72,6 @@ function FileThumb({ file }: { file: File }) {
   }, [file])
   if (!url) return <span className={styles.thumbPlaceholder}>🖼</span>
   return <img src={url} className={styles.thumb} alt="" />
-}
-
-// Renders the first page of a PDF via the engine (avoids iframe/CSP issues)
-function PdfPagePreview({ bytes }: { bytes: Uint8Array }) {
-  const [imgUrl,   setImgUrl]   = useState<string | null>(null)
-  const [loading,  setLoading]  = useState(true)
-  const [lightbox, setLightbox] = useState(false)
-
-  useEffect(() => {
-    let cancelled = false
-    let openedId: string | null = null
-
-    openDocument(bytes)
-      .then(async ({ docId }) => {
-        openedId = docId
-        if (cancelled) return
-        const bmp = await renderPage(docId, 0, 1.5).promise
-        if (cancelled) { bmp.close(); return }
-        const canvas = document.createElement('canvas')
-        canvas.width = bmp.width; canvas.height = bmp.height
-        canvas.getContext('2d')!.drawImage(bmp, 0, 0)
-        bmp.close()
-        if (!cancelled) setImgUrl(canvas.toDataURL('image/png'))
-      })
-      .catch(() => { /* preview unavailable */ })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => {
-      cancelled = true
-      if (openedId) closeDocument(openedId)
-    }
-  }, [bytes])
-
-  if (loading) return <p className={styles.previewLoading}>Rendering preview…</p>
-  if (!imgUrl)  return <p className={styles.previewLoading}>Preview unavailable</p>
-
-  return (
-    <>
-      <img
-        src={imgUrl} alt="PDF preview (page 1)"
-        className={styles.pdfPageImg}
-        onClick={() => setLightbox(true)}
-      />
-      {lightbox && (
-        <div className={styles.lightbox} onClick={() => setLightbox(false)}>
-          <img src={imgUrl} className={styles.lightboxImg} alt="Full size"
-            onClick={e => e.stopPropagation()} />
-          <button className={styles.lightboxClose} onClick={() => setLightbox(false)}>×</button>
-        </div>
-      )}
-    </>
-  )
 }
 
 // Renders a DOCX as HTML using mammoth.js (loaded lazily)
@@ -145,8 +102,7 @@ function DocxPreview({ bytes }: { bytes: Uint8Array }) {
 }
 
 function ResultPreview({ result }: { result: ConvertResult }) {
-  const [urls,     setUrls]     = useState<string[]>([])
-  const [lightbox, setLightbox] = useState<string | null>(null)
+  const [urls, setUrls] = useState<string[]>([])
 
   useEffect(() => {
     const made = result.files.map(f =>
@@ -161,8 +117,7 @@ function ResultPreview({ result }: { result: ConvertResult }) {
   if (mime === 'application/pdf' && result.files[0]) {
     return (
       <div className={styles.previewBox}>
-        <p className={styles.previewLabel}>Preview — page 1 · click to enlarge</p>
-        <PdfPagePreview bytes={result.files[0].bytes} />
+        <PdfResultPreview bytes={result.files[0].bytes} fileName={result.files[0].name} />
       </div>
     )
   }
@@ -182,46 +137,26 @@ function ResultPreview({ result }: { result: ConvertResult }) {
     return null
   }
 
-  if (mime === 'text/plain' && result.files[0]) {
+  if ((mime === 'text/plain' || mime === 'text/markdown' || mime === 'text/csv') && result.files[0]) {
     const text = new TextDecoder().decode(result.files[0].bytes)
     return (
       <div className={styles.previewBox}>
-        <p className={styles.previewLabel}>Preview</p>
-        <pre className={styles.textFrame}>
-          {text.length > 4000 ? text.slice(0, 4000) + '\n…' : text}
-        </pre>
+        <TextPreviewPanel text={text} />
       </div>
     )
   }
 
-  if (urls.length > 0) {
+  if (urls.length > 0 && mime.startsWith('image/')) {
     return (
-      <>
-        <div className={styles.previewBox}>
-          <p className={styles.previewLabel}>
-            Preview — {urls.length} image{urls.length !== 1 ? 's' : ''}
-            <span className={styles.previewHint}> · click to enlarge</span>
-          </p>
-          <div className={styles.imgGrid}>
-            {urls.map((u, i) => (
-              <div key={i} className={styles.imgGridItem} onClick={() => setLightbox(u)}>
-                <img src={u} alt={`Output ${i + 1}`} className={styles.imgGridThumb} />
-                {urls.length > 1 && (
-                  <span className={styles.imgGridLabel}>Page {i + 1}</span>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {lightbox && (
-          <div className={styles.lightbox} onClick={() => setLightbox(null)}>
-            <img src={lightbox} className={styles.lightboxImg} alt="Full size"
-              onClick={e => e.stopPropagation()} />
-            <button className={styles.lightboxClose} onClick={() => setLightbox(null)}>×</button>
-          </div>
-        )}
-      </>
+      <div className={styles.previewBox}>
+        <ImagePreviewPanel
+          items={result.files.map((f, i) => ({
+            name: f.name,
+            url: urls[i],
+            meta: fmtSize(f.bytes.length),
+          }))}
+        />
+      </div>
     )
   }
 
@@ -314,10 +249,12 @@ export function ConvertHub({ onClose, initialConverterId }: {
   const [quality,       setQuality]       = useState(0.82)
   const [format,        setFormat]        = useState<'png' | 'jpg' | 'webp'>('png')
   const [maxDim,        setMaxDim]        = useState<number | null>(null)
+  const [pageSize,      setPageSize]      = useState<ImagePdfPageSize>('fit')
   const [running,       setRunning]       = useState(false)
   const [progress,      setProgress]      = useState<{ done: number; total: number; msg: string } | null>(null)
   const [terminalLogs,  setTerminalLogs]  = useState<string[]>([])
   const [result,        setResult]        = useState<ConvertResult | null>(null)
+  const [customDownloadName, setCustomDownloadName] = useState<string | null>(null)
   const [error,         setError]         = useState<string | null>(null)
   const [dragOver,      setDragOver]      = useState(false)
   const [pdfDrag,       setPdfDrag]       = useState(false)
@@ -367,6 +304,7 @@ export function ConvertHub({ onClose, initialConverterId }: {
     setSelected(c.id); setFiles([]); setResult(null); setError(null); setTerminalLogs([])
     setFormat(c.source === 'pdf' ? 'png' : (c.id === 'img2img' ? 'jpg' : 'png'))
     setMaxDim(null)
+    setPageSize('fit')
   }
 
   // ── Image file handling ─────────────────────────────────────────────────────
@@ -432,19 +370,20 @@ export function ConvertHub({ onClose, initialConverterId }: {
   const formatChoices: ('png' | 'jpg' | 'webp')[] =
     conv?.source === 'pdf' ? ['png', 'jpg'] : ['png', 'jpg', 'webp']
 
-  const showQuality = conv?.options.includes('quality') && (format === 'jpg' || format === 'webp')
-  const showResize  = conv?.options.includes('resize')
+  const showQuality  = conv?.options.includes('quality') && (format === 'jpg' || format === 'webp')
+  const showResize   = conv?.options.includes('resize')
+  const showPageSize = conv?.options.includes('pageSize')
   const isCloud     = conv?.kind === 'cloud'
   const cloudReady  = isCloud && serverStatus === 'ok'
 
   const run = async () => {
     if (!conv?.run) return
-    setRunning(true); setError(null); setResult(null); setProgress(null); setTerminalLogs([])
+    setRunning(true); setError(null); setResult(null); setCustomDownloadName(null); setProgress(null); setTerminalLogs([])
     const ts = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     setTerminalLogs([`[${ts()}] Initialising ${conv.label} pipeline…`])
     try {
       const opts: ConvertOptions = {
-        scale: dpi / 72, quality, format, maxDim, serverUrl,
+        scale: dpi / 72, quality, format, maxDim, pageSize, serverUrl,
         useServer: conv.id === 'pdf2word' && faithfulLayout && serverStatus === 'ok',
         sourceLang, targetLang,
         onProgress: (done, total, msg) => {
@@ -476,13 +415,22 @@ export function ConvertHub({ onClose, initialConverterId }: {
     }
   }
 
+  const defaultDownloadName = result
+    ? (result.files.length === 1
+        ? result.files[0].name
+        : `${file?.name.replace(/\.pdf$/i, '') ?? 'converted'}-files.zip`)
+    : ''
+  const downloadName = customDownloadName ?? defaultDownloadName
+
   const downloadAll = () => {
     if (!result) return
     if (result.files.length === 1) {
-      const f = result.files[0]; dl(f.bytes, f.name, f.mime); return
+      const f = result.files[0]
+      dl(f.bytes, downloadName || f.name, f.mime)
+      return
     }
     const zip = zipFiles(result.files)
-    dl(zip, (file?.name.replace(/\.pdf$/i, '') ?? 'converted') + '-files.zip', 'application/zip')
+    dl(zip, downloadName || `${file?.name.replace(/\.pdf$/i, '') ?? 'converted'}-files.zip`, 'application/zip')
   }
 
   const localReady  = !isCloud && !running &&
@@ -801,6 +749,22 @@ export function ConvertHub({ onClose, initialConverterId }: {
                     </div>
                   )}
 
+                  {showPageSize && (
+                    <div className={styles.field}>
+                      <span className={styles.fieldLabel}>Page size</span>
+                      <div className={styles.toggleGroup}>
+                        {PAGE_SIZE_PRESETS.map(p => (
+                          <button key={p.value}
+                            className={`${styles.toggle} ${styles.toggleTall} ${pageSize === p.value ? styles.on : ''}`}
+                            onClick={() => setPageSize(p.value)}>
+                            <span className={styles.toggleMain}>{p.label}</span>
+                            <span className={styles.toggleSub}>{p.hint}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {showResize && (
                     <div className={styles.field}>
                       <span className={styles.fieldLabel}>Resize</span>
@@ -847,8 +811,20 @@ export function ConvertHub({ onClose, initialConverterId }: {
                         {result.files.length === 1 && ` · ${fmtSize(result.files[0].bytes.length)}`}
                       </p>
                       <ResultPreview result={result} />
+                      <div style={{ margin: '0.6rem 0', display: 'flex' }}>
+                        <EditableFileName
+                          value={downloadName || result.files[0]?.name || 'output.pdf'}
+                          onChange={setCustomDownloadName}
+                          ariaLabel="Output file name"
+                        />
+                      </div>
                       <button className={styles.downloadBtn} onClick={downloadAll}>
-                        {result.files.length === 1 ? 'Download' : 'Download all (ZIP)'}
+                        <svg className={styles.dlArrow} width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3">
+                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                          <polyline points="7 10 12 15 17 10" />
+                          <line x1="12" y1="15" x2="12" y2="3" />
+                        </svg>
+                        <span>{result.files.length === 1 ? 'Download' : 'Download all (ZIP)'}</span>
                       </button>
                     </div>
                   )}

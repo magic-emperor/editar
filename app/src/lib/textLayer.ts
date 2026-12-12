@@ -7,9 +7,27 @@
 
 import { extractNativeText, closeTextDoc } from './textExtract'
 import { ocrPage } from './ocr'
-import type { PageTextLayer } from './types'
+import type { PageTextLayer, TextItem } from './types'
 
 export type TextLayerStatus = 'loading' | 'ocr' | 'ready' | 'none'
+
+const HYBRID_NATIVE_CHAR_CAP = 600
+
+function overlapsAnyRect(
+  it: TextItem,
+  rects: { left: number; top: number; right: number; bottom: number }[],
+): boolean {
+  const cx = it.x + it.w * 0.5
+  const cy = it.y + it.h * 0.5
+  const area = Math.max(1, it.w * it.h)
+  for (const r of rects) {
+    if (cx >= r.left - 2 && cx <= r.right + 2 && cy >= r.top - 2 && cy <= r.bottom + 2) return true
+    const ix = Math.max(0, Math.min(it.x + it.w, r.right) - Math.max(it.x, r.left))
+    const iy = Math.max(0, Math.min(it.y + it.h, r.bottom) - Math.max(it.y, r.top))
+    if ((ix * iy) / area > 0.35) return true
+  }
+  return false
+}
 
 const cache = new Map<string, PageTextLayer>()
 const inflight = new Map<string, Promise<PageTextLayer>>()
@@ -21,8 +39,8 @@ export function getCachedTextLayer(docId: string, pageIndex: number): PageTextLa
 }
 
 /**
- * Resolve a page's text layer. Tries the native layer; if the page is image-only,
- * falls back to OCR (calling `onOcrStart` first so the UI can show "Recognizing…").
+ * Resolve a page's text layer. Tries the native layer; if the page is image-only OR
+ * hybrid (raster image + limited applied/overlay text), runs OCR and merges non-overlapping regions.
  * Results are cached and de-duplicated across concurrent callers.
  */
 export function loadPageTextLayer(
@@ -39,18 +57,34 @@ export function loadPageTextLayer(
 
   const task = (async (): Promise<PageTextLayer> => {
     const native = await extractNativeText(docId, bytes, pageIndex)
-    if (native.source === 'native') {
+    const isHybridImagePage = Boolean(native.hasImage && (native.nativeChars ?? 0) < HYBRID_NATIVE_CHAR_CAP)
+    if (native.source === 'native' && !isHybridImagePage) {
       cache.set(k, native)
       return native
     }
-    // Image-only page → OCR.
+    // Image-only or hybrid image+edits page → run OCR so image text remains selectable.
     onOcrStart?.()
     const ocr = await ocrPage(docId, pageIndex)
+    const nativeRects = native.items.map(n => ({
+      left: n.x,
+      top: n.y,
+      right: n.x + n.w,
+      bottom: n.y + n.h,
+    }))
+    const ocrOnly = native.source === 'native'
+      ? ocr.items.filter(o => !overlapsAnyRect(o, nativeRects))
+      : ocr.items
+    const combinedItems = native.source === 'native'
+      ? [...native.items, ...ocrOnly]
+      : ocrOnly
     // Keep page dimensions from the native pass when OCR produced none.
     const layer: PageTextLayer = {
-      ...ocr,
+      items: combinedItems,
+      source: ocrOnly.length > 0 ? 'ocr' : native.source,
       pageWidth:  ocr.pageWidth  || native.pageWidth,
       pageHeight: ocr.pageHeight || native.pageHeight,
+      hasImage:   native.hasImage,
+      nativeChars: native.nativeChars,
     }
     cache.set(k, layer)
     return layer

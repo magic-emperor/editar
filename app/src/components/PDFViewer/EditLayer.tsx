@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import fontkit from '@pdf-lib/fontkit'
 import { useEditStore } from '../../lib/editStore'
 import { loadPageTextLayer, getCachedTextLayer } from '../../lib/textLayer'
@@ -34,7 +34,7 @@ function styleFromItem(it: TextItem): EditStyle {
   const { family, bold, italic } = classifyFamily(it.fontName)
   return { size: it.h, color: [0, 0, 0], bold, italic, family, fontName: it.fontName }
 }
-const DEFAULT_STYLE: EditStyle = { size: 12, color: [0, 0, 0], bold: false, italic: false, family: 'sans' }
+const DEFAULT_STYLE: EditStyle = { size: 10, color: [0, 0, 0], bold: false, italic: false, family: 'sans' }
 
 // ─── Real text/background colour sampling (true-edit A5) ──────────────────────
 //
@@ -154,6 +154,7 @@ function registerPreviewFont(fontName: string, bytes: Uint8Array): string {
 interface Editing {
   kind: 'replace' | 'add'
   bbox: EditRect
+  coverBox?: EditRect
   initialBbox?: EditRect
   original: string
   value: string
@@ -165,6 +166,7 @@ interface Editing {
   initialCaret?: [number, number] // [startOffset, endOffset]
   engineLineId?: string
   engineRunObjIndex?: number  // object index of the specific run being edited (for commitRun)
+  userMoved?: boolean
 }
 
 function caretFromPoint(x: number, y: number): { node: Node; offset: number } | null {
@@ -187,13 +189,14 @@ function caretFromPoint(x: number, y: number): { node: Node; offset: number } | 
 // function wordAt(text: string, off: number): [number, number] | null { ... }
 
 export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Props) {
-  const { tool, edits, addEdit, updateEdit, removeEdit, engineReady, setEngineReady, bumpEngineRevision, setEditingEngineLineId, waveTrigger, waveOrigin, triggerWave, registerCommitHandler } = useEditStore()
+  const { tool, edits, addEdit, updateEdit, removeEdit, engineReady, setEngineReady, bumpEngineRevision, setEditingEngineLineId, waveTrigger, waveOrigin, triggerWave, registerCommitHandler, highlightOcr, setHighlightOcr, setApplied } = useEditStore()
   const [layer,   setLayer]   = useState<PageTextLayer | null>(() => getCachedTextLayer(docId, pageIndex) ?? null)
   const [pageModel, setPageModel] = useState<PageModel | null>(null)
   const [editing, setEditing] = useState<Editing | null>(null)
   const editingRef = useRef<Editing | null>(null)
   editingRef.current = editing
   const [drag,    setDrag]    = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
+  const [ocrBusy, setOcrBusy] = useState(false)
   // Layer 1D: Hide the textarea until PDFium re-renders with the text hidden,
   // so the user never sees both original text and textarea simultaneously.
   const [renderReady, setRenderReady] = useState(true)
@@ -206,7 +209,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
   const opening   = useRef(false)
   const moving    = useRef<{ id: string; sx: number; sy: number; ox: number; oy: number; ob?: number; moved: boolean } | null>(null)
   const resizing  = useRef<{ sx: number; sy: number; ow: number; oh: number } | null>(null)
-  const movingEditor = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null)
+  const movingEditor = useRef<{ sx: number; sy: number; ox: number; oy: number; ob?: number } | null>(null)
   const suppressClick = useRef(false)
   // Wave animation — track previous tool to detect entering edit mode
   const prevTool = useRef<string>('')
@@ -252,7 +255,10 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
   useEffect(() => {
     if (!active || layer) return
     let cancelled = false
-    loadPageTextLayer(docId, bytes, pageIndex).then(l => { if (!cancelled) setLayer(l) }).catch(() => {})
+    loadPageTextLayer(docId, bytes, pageIndex, () => { if (!cancelled) setOcrBusy(true) })
+      .then(l => { if (!cancelled) setLayer(l) })
+      .catch(() => {})
+      .finally(() => { if (!cancelled) setOcrBusy(false) })
     return () => { cancelled = true }
   }, [active, docId, bytes, pageIndex, layer])
 
@@ -289,20 +295,45 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
       }, 500 + delay)
     })
     prevTool.current = tool
-  }, [waveTrigger, tool, pageModel, active, waveOrigin])
+  }, [waveTrigger, tool, pageModel, layer, active, waveOrigin])
 
-  // Fit hit spans to real width so caret/word geometry lines up.
+  const hasEngineText = engineReady && (pageModel?.lines.length ?? 0) > 0
+
+  const visibleLayerItems = useMemo(() => {
+    if (!layer) return []
+    const engineLines = pageModel?.lines ?? []
+    const out: { it: TextItem; origIdx: number }[] = []
+    for (let i = 0; i < layer.items.length; i++) {
+      const it = layer.items[i]
+      if (hasEngineText) {
+        if (it.source !== 'ocr') continue
+        const cx = it.x + it.w * 0.5
+        const cy = it.y + it.h * 0.5
+        const overlapsEngine = engineLines.some(
+          l => cx >= l.left - 2 && cx <= l.right + 2 && cy >= l.top - 2 && cy <= l.bottom + 2,
+        )
+        if (overlapsEngine) continue
+      }
+      out.push({ it, origIdx: i })
+    }
+    return out
+  }, [layer, pageModel?.lines, hasEngineText])
+
+  const ocrCount = visibleLayerItems.reduce((n, v) => n + (v.it.source === 'ocr' ? 1 : 0), 0)
+
+  // Fit hit spans to real width so caret/word geometry lines up (skip scaleX for OCR so dashed outlines stay crisp).
   useLayoutEffect(() => {
-    if (!active || !layer || tool !== 'select') return
+    if (!active || !layer || hasEngineText || (tool !== 'select' && tool !== 'text')) return
     layer.items.forEach((it, i) => {
       const el = spanRefs.current[i]
       if (!el) return
       el.style.transform = ''
+      if (it.source === 'ocr') return
       const natural = el.scrollWidth
       const target  = it.w * scale
       if (natural > 0 && target > 0) el.style.transform = `scaleX(${target / natural})`
     })
-  }, [active, layer, scale, tool])
+  }, [active, layer, hasEngineText, scale, tool])
 
   // Render placed edits at the exact configured font size (WYSIWYG with export)
   useLayoutEffect(() => {
@@ -354,23 +385,28 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
   // Must be above the early return so hooks are always called in the same order.
   useEffect(() => {
     const onWindowMove = (e: MouseEvent) => {
-      if (movingEditor.current && editing) {
+      if (movingEditor.current) {
         const dx = (e.clientX - movingEditor.current.sx) / scale
         const dy = (e.clientY - movingEditor.current.sy) / scale
+        const ob = movingEditor.current.ob
         setEditing(prev => prev ? {
           ...prev,
           bbox: { ...prev.bbox, x: movingEditor.current!.ox + dx, y: movingEditor.current!.oy + dy },
-          baselineY: prev.baselineY !== undefined ? prev.baselineY + dy : undefined,
+          baselineY: ob !== undefined ? ob + dy : undefined,
+          userMoved: true,
         } : null)
-      } else if (resizing.current && editing) {
+      } else if (resizing.current) {
         const dx = (e.clientX - resizing.current.sx) / scale
         const dy = (e.clientY - resizing.current.sy) / scale
-        const newW = Math.max(resizing.current.ow + dx, 24)
-        const newH = Math.max(resizing.current.oh + dy, editing.style.size * 0.8)
-        setEditing(prev => prev ? {
-          ...prev,
-          bbox: { ...prev.bbox, w: newW, h: newH }
-        } : null)
+        setEditing(prev => {
+          if (!prev) return null
+          const newW = Math.max(resizing.current!.ow + dx, 24)
+          const newH = Math.max(resizing.current!.oh + dy, prev.style.size * 0.8)
+          return {
+            ...prev,
+            bbox: { ...prev.bbox, w: newW, h: newH },
+          }
+        })
       }
     }
     const onWindowUp = () => {
@@ -387,7 +423,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
       window.removeEventListener('mousemove', onWindowMove)
       window.removeEventListener('mouseup', onWindowUp)
     }
-  }, [editing, scale])
+  }, [scale])
 
   const localPoint = (cx: number, cy: number) => {
     const r = rootRef.current!.getBoundingClientRect()
@@ -403,6 +439,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
       sy: e.clientY,
       ox: editing.bbox.x,
       oy: editing.bbox.y,
+      ob: editing.baselineY,
     }
   }
 
@@ -422,13 +459,13 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
 
   const onSpanClick = async (e: React.MouseEvent, itemIndex: number) => {
     e.stopPropagation()
-    // Engine is active — clicks are handled by onLineClick via the engine hit spans instead
-    if (engineReady) return
     // If we just committed (clicked outside the editor onto a span), skip reopening
     if (suppressClick.current) { suppressClick.current = false; return }
     const item = layer?.items[itemIndex]
     const span = spanRefs.current[itemIndex]
     if (!item || !span) return
+    // On hybrid pages, native text clicks go through onLineClick while OCR boxes stay editable here
+    if (item.source !== 'ocr' && hasEngineText) return
 
     // Note: if there was an open editor, the document mousedown handler
     // already called commit() and set suppressClick=true (we returned above).
@@ -466,8 +503,17 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
       x: item.x,
       y: item.y,
       w: Math.max(item.w + style.size * 1.5, 60),
-      h: Math.max(item.h * totalLines, style.size * 1.4),
+      h: Math.max(item.h * totalLines, style.size * 1.25),
     }
+    // For OCR replacements, keep background masking tight around original text so table borders/cells stay intact.
+    const coverBox: EditRect | undefined = item.source === 'ocr'
+      ? {
+          x: Math.max(0, item.x - 1),
+          y: Math.max(0, item.y - 0.5),
+          w: item.w + 2,
+          h: item.h + 1,
+        }
+      : undefined
 
     // Reuse the document's own font so the edited text matches exactly.
     const embedded = await getEmbeddedFontBytes(docId, bytes, pageIndex, item.fontName)
@@ -478,9 +524,9 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
       if (realName) style.family = classifyFamily(realName).family
     }
 
-    // Real text/background colour (true-edit A5)
+    // Real text/background colour (true-edit A5) — sample tightly on OCR spans to avoid table rules
     const canvas = rootRef.current!.parentElement?.querySelector('canvas') ?? null
-    const sampled = canvas && layer ? sampleColors(canvas, layer.pageWidth, layer.pageHeight, bbox) : null
+    const sampled = canvas && layer ? sampleColors(canvas, layer.pageWidth, layer.pageHeight, coverBox ?? bbox) : null
     let bg: RGB = [1, 1, 1]
     if (sampled) { style.color = sampled.color; bg = sampled.bg }
     if (item.source === 'native' && layer) {
@@ -492,6 +538,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
     setEditing({
       kind: 'replace',
       bbox,
+      coverBox,
       original: textToEdit,
       value: textToEdit,
       style: { ...style },
@@ -519,7 +566,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
     const initStyle = { ...DEFAULT_STYLE }
     setEditing({
       kind: 'add',
-      bbox: { x: p.x, y: p.y, w: 200 / scale, h: 22 },
+      bbox: { x: p.x, y: p.y, w: Math.max(180 / scale, 80), h: Math.max(10, initStyle.size * 1.2) },
       original: '',
       value: '',
       style: initStyle,
@@ -528,21 +575,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
     })
   }
   const onRootMouseMove = (e: React.MouseEvent) => {
-    if (movingEditor.current && editing) {
-      const dx = (e.clientX - movingEditor.current.sx) / scale
-      const dy = (e.clientY - movingEditor.current.sy) / scale
-      setEditing({
-        ...editing,
-        bbox: { ...editing.bbox, x: movingEditor.current.ox + dx, y: movingEditor.current.oy + dy }
-      })
-      return
-    }
-    if (resizing.current && editing) {
-      const w = resizing.current.ow + (e.clientX - resizing.current.sx) / scale
-      const h = resizing.current.oh + (e.clientY - resizing.current.sy) / scale
-      setEditing({ ...editing, bbox: { ...editing.bbox, w: Math.max(w, 8), h: Math.max(h, editing.style.size * 0.8) } })
-      return
-    }
+    if (movingEditor.current || resizing.current) return
     if (moving.current) {
       const dx = (e.clientX - moving.current.sx) / scale
       const dy = (e.clientY - moving.current.sy) / scale
@@ -593,6 +626,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
     setEditing({
       kind: ed.kind,
       bbox: { ...ed.bbox },
+      coverBox: ed.kind === 'replace' ? ed.coverBox : undefined,
       original: '',
       value: ed.newText,
       style: { ...ed.style },
@@ -682,23 +716,20 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
 
     const isMultiRun = line.runs.length > 1 && clickedRun
     const textToEdit = isMultiRun ? targetRun.text : line.text
-    // Add generous right padding so the textarea is wide enough to display the full text
-    // without scrolling. PDFium's bounding-box often under-reports the visual right edge
-    // by several points (glyph advances vs. rendered width), so we add fontSize-worth of
-    // padding. Single-run full-line edits get extra because bullets / long lines can clip.
-    const extraW = isMultiRun ? targetRun.fontSize * 1.5 : line.fontSize * 2
+    // Keep initial box snug around the engine run/line so resize handle sits cleanly on the box corner.
+    const extraW = isMultiRun ? Math.min(8, targetRun.fontSize * 0.45) : Math.min(10, line.fontSize * 0.5)
     const bbox: EditRect = isMultiRun
       ? {
           x: targetRun.left,
           y: targetRun.top,
-          w: Math.max(targetRun.right - targetRun.left + extraW, 60),
-          h: Math.max(targetRun.bottom - targetRun.top + 2, targetRun.fontSize * 1.2),
+          w: Math.max(targetRun.right - targetRun.left + extraW, 32),
+          h: Math.max(targetRun.bottom - targetRun.top + 2, targetRun.fontSize * 1.15),
         }
       : {
           x: line.left,
           y: line.top,
-          w: Math.max(line.right - line.left + extraW, 80),
-          h: Math.max(line.bottom - line.top + 4, line.fontSize * 1.2),
+          w: Math.max(line.right - line.left + extraW, 40),
+          h: Math.max(line.bottom - line.top + 2, line.fontSize * 1.15),
         }
 
     opening.current = true
@@ -738,7 +769,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
 
       if (engineReady && cur.engineLineId) {
         const posChanged = Boolean(
-          cur.initialBbox && (
+          cur.userMoved && cur.initialBbox && (
             Math.abs(cur.bbox.x - cur.initialBbox.x) > 1 ||
             Math.abs(cur.bbox.y - cur.initialBbox.y) > 1
           )
@@ -764,6 +795,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
               res = await commitLineEdit(pageIndex, cur.engineLineId, t)
             }
             setPageModel(res.model)
+            setApplied(false)
             bumpEngineRevision()
           } catch (err) {
             console.error('Engine commit failed:', err)
@@ -775,10 +807,10 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
 
       if (cur.sourceId) {
         if (t.trim() === '') removeEdit(cur.sourceId)
-        else updateEdit(cur.sourceId, { newText: t, bbox: cur.bbox, style: cur.style, baselineY: cur.baselineY, bg: cur.bg } as Partial<EditOp>)
+        else updateEdit(cur.sourceId, { newText: t, bbox: cur.bbox, ...(cur.coverBox ? { coverBox: cur.coverBox } : {}), style: cur.style, baselineY: cur.baselineY, bg: cur.bg } as Partial<EditOp>)
       } else if (cur.kind === 'replace') {
         if (t.trim() !== '' && (t !== cur.original || styleChanged))
-          addEdit({ id: uuid(), kind: 'replace', page: pageIndex, bbox: cur.bbox, newText: t, style: cur.style, bg: cur.bg ?? [1, 1, 1], baselineY: cur.baselineY })
+          addEdit({ id: uuid(), kind: 'replace', page: pageIndex, bbox: cur.bbox, ...(cur.coverBox ? { coverBox: cur.coverBox } : {}), newText: t, style: cur.style, bg: cur.bg ?? [1, 1, 1], baselineY: cur.baselineY })
       } else if (t.trim() !== '') {
         addEdit({ id: uuid(), kind: 'add', page: pageIndex, bbox: cur.bbox, newText: t, style: cur.style, baselineY: cur.baselineY })
       }
@@ -791,7 +823,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
     } finally {
       committingRef.current = null
     }
-  }, [engineReady, pageIndex, bumpEngineRevision, removeEdit, updateEdit, addEdit])
+  }, [engineReady, pageIndex, bumpEngineRevision, removeEdit, updateEdit, addEdit, setApplied])
 
   useEffect(() => {
     if (editing) {
@@ -809,6 +841,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
         if (editing.engineRunObjIndex !== undefined) {
           const res = await commitRunV2Edit(pageIndex, editing.engineRunObjIndex, '', editing.style)
           setPageModel(res.model)
+          setApplied(false)
           bumpEngineRevision()
         } else {
           const res = await redactArea(pageIndex, {
@@ -818,6 +851,7 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
             bottom: editing.bbox.y + editing.bbox.h,
           })
           setPageModel(res.model)
+          setApplied(false)
           bumpEngineRevision()
         }
       } catch (err) {
@@ -885,44 +919,85 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
       {edits.filter(e => e.page === pageIndex && e.id !== editing?.sourceId).map(e => {
         if (e.kind === 'redact')
           return <div key={e.id} className={styles.redact} style={{ ...px(e.bbox), background: rgbCss(e.fill) }} />
-        const isReplace = e.kind === 'replace'
+        const replaceOp = e.kind === 'replace' ? (e as Extract<EditOp, { kind: 'replace' }>) : null
+        const hasCover = Boolean(replaceOp?.coverBox)
         return (
-          <div key={e.id} className={styles.placed}
-            style={{ ...px(e.bbox), background: isReplace ? rgbCss((e as Extract<EditOp, { kind: 'replace' }>).bg) : 'transparent' }}
-            onMouseDown={ev => onPlacedMouseDown(ev, e)}
-            onClick={ev => onPlacedClick(ev, e)}
-            title="Drag to move · click to edit">
-            <span ref={el => { if (el) placedRefs.current.set(e.id, el); else placedRefs.current.delete(e.id) }}
-              style={previewFont(e.style)}>{e.newText}</span>
+          <div key={e.id} style={{ display: 'contents' }}>
+            {replaceOp?.coverBox && (
+              <div
+                className={styles.redact}
+                style={{ ...px(replaceOp.coverBox), background: rgbCss(replaceOp.bg), pointerEvents: 'none' }}
+              />
+            )}
+            <div className={styles.placed}
+              style={{ ...px(e.bbox), background: replaceOp && !hasCover ? rgbCss(replaceOp.bg) : 'transparent' }}
+              onMouseDown={ev => onPlacedMouseDown(ev, e)}
+              onClick={ev => onPlacedClick(ev, e)}
+              title="Drag to move · click to edit">
+              <span ref={el => { if (el) placedRefs.current.set(e.id, el); else placedRefs.current.delete(e.id) }}
+                style={previewFont(e.style)}>{e.newText}</span>
+            </div>
           </div>
         )
       })}
 
-      {/* When engine is ready: hit-test lines directly from the PDFium PageModel */}
-      {(tool === 'select' || tool === 'text') && engineReady && pageModel?.lines.map((line, i) => (
-        <span key={line.id} data-line={line.id}
-          ref={el => { lineRefs.current[i] = el }}
-          className={`${styles.hitSpan}${editing?.engineLineId === line.id ? ` ${styles.active}` : ''}`}
-          style={{
-            left: line.left * scale,
-            top: line.top * scale,
-            width: (line.right - line.left) * scale,
-            height: (line.bottom - line.top) * scale,
-            fontSize: line.fontSize * scale,
-          }}
-          onClick={ev => onLineClick(ev, line, i)}
-        >{line.text}</span>
-      ))}
+      {/* When engine has native text: hit-test lines directly from the PDFium PageModel */}
+      {(tool === 'select' || tool === 'text') && hasEngineText && pageModel?.lines.map((line, i) => {
+        const isBeingEdited = editing?.engineLineId === line.id
+        return (
+          <span key={line.id} data-line={line.id}
+            ref={el => { lineRefs.current[i] = el }}
+            className={styles.hitSpan}
+            style={{
+              left: line.left * scale,
+              top: line.top * scale,
+              width: (line.right - line.left) * scale,
+              height: (line.bottom - line.top) * scale,
+              fontSize: line.fontSize * scale,
+              ...(isBeingEdited ? { visibility: 'hidden', pointerEvents: 'none' } : {}),
+            }}
+            onClick={ev => onLineClick(ev, line, i)}
+          >{line.text}</span>
+        )
+      })}
 
-      {/* Fallback to pdf.js text layer if engine is not ready */}
-      {(tool === 'select' || tool === 'text') && !engineReady && layer?.items.map((it, i) => (
-        <span key={i} data-item={i}
-          ref={el => { spanRefs.current[i] = el }}
-          className={styles.hitSpan}
-          style={{ left: it.x * scale, top: it.y * scale, height: it.h * scale, fontSize: it.h * scale }}
-          onClick={ev => onSpanClick(ev, i)}
-        >{it.str}</span>
-      ))}
+      {/* Native fallback & hybrid/OCR text layer spans */}
+      {(tool === 'select' || tool === 'text') && visibleLayerItems.map(({ it, origIdx }) => {
+        const isOcr = it.source === 'ocr'
+        const cls = `${styles.hitSpan}${isOcr && highlightOcr ? ` ${styles.hitSpanOcr}` : ''}`
+        return (
+          <span key={origIdx} data-item={origIdx}
+            ref={el => { spanRefs.current[origIdx] = el }}
+            className={cls}
+            style={{
+              left: it.x * scale,
+              top: it.y * scale,
+              ...(isOcr ? { width: Math.max(4, it.w * scale), overflow: 'hidden' } : {}),
+              height: it.h * scale,
+              fontSize: (isOcr ? Math.max(6, it.h * 0.92) : it.h) * scale,
+            }}
+            onClick={ev => onSpanClick(ev, origIdx)}
+          >{it.str}</span>
+        )
+      })}
+
+      {ocrBusy ? (
+        <div className={styles.ocrPill} aria-live="polite">
+          <span className={styles.ocrDot} />
+          <span>Scanning image text (OCR)…</span>
+        </div>
+      ) : ocrCount > 0 && (
+        <button
+          type="button"
+          className={`${styles.ocrPill} ${styles.ocrPillBtn}`}
+          onMouseDown={ev => ev.stopPropagation()}
+          onClick={ev => { ev.stopPropagation(); setHighlightOcr(!highlightOcr) }}
+          title="Toggle dashed outlines on OCR-detected text boxes"
+        >
+          <span>OCR · {ocrCount}</span>
+          <span className={styles.ocrToggleBadge}>{highlightOcr ? 'Highlighted' : 'Hidden'}</span>
+        </button>
+      )}
 
       {drag && (
         <div className={styles.dragBox} style={{
@@ -941,16 +1016,29 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
             position={controlsPos}
             onDelete={deleteCurrentText}
           />
-          <div className={`${styles.editBox}${editing.engineLineId ? ` ${styles.editBoxEngine}` : ''}`} data-editui
+          <div className={`${styles.editBox}${editing.engineLineId ? ` ${styles.editBoxEngine}` : ''}${editing.coverBox && !editing.engineLineId ? ` ${styles.editBoxTransparent}` : ''}`} data-editui
             style={{
               left: editing.bbox.x * scale,
               top:  editing.bbox.y * scale,
               width:  Math.max(editing.bbox.w * scale, 40),
-              height: Math.max(editing.bbox.h * scale, editing.style.size * scale * 1.3),
+              height: Math.max(editing.bbox.h * scale, editing.style.size * scale * 1.2),
             }}
             onMouseDown={e => e.stopPropagation()}
             onClick={e => e.stopPropagation()}
           >
+            {editing.coverBox && !editing.engineLineId && (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: (editing.coverBox.x - editing.bbox.x) * scale,
+                  top: (editing.coverBox.y - editing.bbox.y) * scale,
+                  width: editing.coverBox.w * scale,
+                  height: editing.coverBox.h * scale,
+                  background: rgbCss(editing.bg ?? [1, 1, 1]),
+                  pointerEvents: 'none',
+                }}
+              />
+            )}
             {/* Drag handle — works for all edits */}
             <div
               className={styles.dragHandle}
