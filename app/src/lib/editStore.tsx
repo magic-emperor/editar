@@ -46,6 +46,10 @@ interface EditStoreCtx {
   registerCommitHandler: (fn: (() => Promise<void>) | null) => void
   commitActiveEdit: () => Promise<void>
   getEdits: () => EditOp[]
+  highlightOcr: boolean
+  setHighlightOcr: (b: boolean) => void
+  applied: boolean
+  setApplied: (b: boolean) => void
 }
 
 const Ctx = createContext<EditStoreCtx | null>(null)
@@ -61,6 +65,8 @@ export function EditStoreProvider({ children }: { children: ReactNode }) {
   const [waveTrigger, setWaveTrigger] = useState(0)
   const [waveOrigin,  setWaveOrigin]  = useState<{ x: number; y: number } | null>(null)
   const [editingEngineLineId, setEditingEngineLineId] = useState<string | null>(null)
+  const [highlightOcr, setHighlightOcr] = useState(true)
+  const [applied, setApplied] = useState(false)
   const redo = useRef<EditOp[]>([])
   const commitHandlerRef = useRef<(() => Promise<void>) | null>(null)
 
@@ -89,6 +95,7 @@ export function EditStoreProvider({ children }: { children: ReactNode }) {
     redo.current = []
     editsRef.current = [...editsRef.current, e]
     setEdits(editsRef.current)
+    setApplied(false)
   }, [])
 
   const updateEdit = useCallback((id: string, patch: Partial<EditOp>) => {
@@ -138,6 +145,8 @@ export function EditStoreProvider({ children }: { children: ReactNode }) {
       editingEngineLineId, setEditingEngineLineId,
       registerCommitHandler, commitActiveEdit,
       getEdits,
+      highlightOcr, setHighlightOcr,
+      applied, setApplied,
     }}>
       {children}
     </Ctx.Provider>

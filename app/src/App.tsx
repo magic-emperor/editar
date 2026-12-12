@@ -48,6 +48,11 @@ export default function App() {
     document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : ''
   }, [theme])
 
+  // Always start at the top when switching between home, tool pages, and viewer
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+  }, [activeTool, file])
+
   const goBack = () => setActiveTool(null)
   const toggleTheme = () => setTheme(t => t === 'warm' ? 'dark' : 'warm')
 

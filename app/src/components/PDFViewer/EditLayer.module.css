@@ -23,7 +23,18 @@
   line-height:     1;
 }
 /* Sejda-style blue selection tint on hover */
-.hitSpan:hover { background: rgba(26, 115, 232, 0.08); outline: 1px solid rgba(26,115,232,0.25); outline-offset: 1px; border-radius: 1px; }
+.hitSpan:hover { background: rgba(26, 115, 232, 0.12); outline: 1px solid rgba(26,115,232,0.45); outline-offset: 1px; border-radius: 2px; }
+/* Subtle resting outline for OCR-detected regions on scanned/image PDFs so users can discover editable text */
+.hitSpanOcr {
+  background: rgba(37, 99, 235, 0.045);
+  outline: 1px dashed rgba(37, 99, 235, 0.32);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+.hitSpanOcr:hover {
+  background: rgba(26, 115, 232, 0.16);
+  outline: 1.5px solid rgba(26, 115, 232, 0.72);
+}
 .hitSpan.active {
   background:     rgba(26, 115, 232, 0.05);
   outline:        1.5px solid #1a73e8;
@@ -48,7 +59,9 @@
 .placed {
   position:    absolute;
   display:     flex;
-  align-items: center;
+  align-items: flex-start;
+  padding:     0 2px;
+  box-sizing:  border-box;
   overflow:    visible;
   white-space: pre-wrap;
   word-break:  break-word;
@@ -57,7 +70,7 @@
   border-radius: 2px;
 }
 .placed:hover { outline: 1px dashed rgba(37, 99, 235, 0.6); }
-.placed span { display: inline-block; pointer-events: none; transform-origin: 0 50%; }
+.placed span { display: inline-block; width: 100%; pointer-events: none; transform-origin: 0 50%; }
 
 /* White-out / redact box */
 .redact {
@@ -92,19 +105,22 @@
 }
 
 /* Layer 1A: When PDFium engine is active, the canvas itself has the original text
-   hidden via render mode 3. No white cover needed — the editBox is transparent
-   so the cursor appears directly "in" the PDF text. */
+   hidden via render mode 3. Keep the editBox background transparent so the cursor
+   appears directly "in" the PDF text, while keeping the blue editBox outline aligned
+   with both drag and resize handles. */
 .editBoxEngine {
   background: transparent !important;
-  outline: none !important;
-  box-shadow: none !important;
+}
+.editBoxTransparent {
+  background: transparent;
 }
 .input {
+  position:    relative;
+  z-index:     1;
   display:     block;
   width:       100%;
-  /* When editBox is height:auto (engine line mode), the textarea drives the height.
-     min-height ensures at least one line is visible. */
-  min-height:  1.2em;
+  /* Keep min-height compact so 10pt text boxes hug the line instead of leaving wasted gap */
+  min-height:  1.05em;
   margin:      0;
   padding:     0 2px;
   border:      none;
@@ -122,26 +138,37 @@
   caret-color: #2563eb;
   /* Match PDF line height so wrapped text aligns with the PDF's own grid */
   line-height: 1.2;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.input::-webkit-scrollbar {
+  display: none;
 }
 
 /* Phase 3: For engine text edits, lock to single line so text never wraps or spills onto lines below.
    overflow-x: auto lets the user scroll horizontally to see the full text when it exceeds the initial
-   box width. The box itself grows when the user drags the resize handle. */
+   box width (with scrollbars hidden so they never cover adjacent lines). The box itself grows when the
+   user drags the resize handle. */
 .engineInput {
+  padding:     0 !important;
   white-space: pre !important;
   word-break:  normal !important;
   overflow-x:  auto !important;
   overflow-y:  hidden !important;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
   caret-color: #000 !important;  /* Match PDF text color, not blue */
   height: 100% !important;
+}
+.engineInput::-webkit-scrollbar {
+  display: none !important;
 }
 
 .dragHandle {
   position:        absolute;
-  /* Float the handle fully ABOVE the edit box — top: -28px places the 22px button
-     6px above the box top edge; left: 0 aligns with the box left without overlapping text. */
-  top:             -28px;
-  left:            0;
+  /* Float the handle cleanly above the blue editBox outline, flush with its left edge */
+  top:             -26px;
+  left:            -2px;
   width:           22px;
   height:          22px;
   border-radius:   4px;
@@ -200,4 +227,54 @@
   user-select:   none;
   touch-action:  none;
   z-index:       15;
+}
+
+.ocrPill {
+  position:      absolute;
+  top:           10px;
+  right:         10px;
+  z-index:       20;
+  display:       inline-flex;
+  align-items:   center;
+  gap:           6px;
+  padding:       4px 10px;
+  border-radius: 999px;
+  background:    rgba(28, 25, 23, 0.85);
+  color:         #ffffff;
+  font-family:   system-ui, -apple-system, sans-serif;
+  font-size:     11px;
+  font-weight:   600;
+  pointer-events: none;
+  box-shadow:    0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.ocrDot {
+  width:         7px;
+  height:        7px;
+  border-radius: 50%;
+  background:    #60a5fa;
+  animation:     ocrPulse 1s ease-in-out infinite;
+}
+
+@keyframes ocrPulse {
+  0%, 100% { opacity: 0.4; transform: scale(0.9); }
+  50%      { opacity: 1;   transform: scale(1.15); }
+}
+
+.ocrPillBtn {
+  pointer-events: auto;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: background 150ms ease, transform 120ms ease;
+}
+.ocrPillBtn:hover {
+  background: rgba(28, 25, 23, 0.96);
+}
+.ocrToggleBadge {
+  margin-left: 2px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(96, 165, 250, 0.25);
+  color: #bfdbfe;
+  font-size: 10px;
 }

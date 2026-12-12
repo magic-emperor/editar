@@ -1,11 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useEditStore, type EditTool } from '../../lib/editStore'
+import { useAnnotationStore } from '../../lib/annotationStore'
 import { useFileStore } from '../../lib/fileStore'
 import { runOp } from '../../lib/pdfEngine'
 import { saveEngineDoc, closeEditSession, engineUndo, engineRedo } from '../../lib/editEngine/editEngine'
 import { TopToolbar } from './TopToolbar'
 import { BottomEditBar } from './BottomEditBar'
 import { LeaveConfirmModal } from './LeaveConfirmModal'
+import { SaveAsModal } from '../common/SaveAsModal'
 
 function downloadBytes(bytes: Uint8Array, name: string): void {
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }))
@@ -19,13 +21,14 @@ interface EditPanelProps {
 }
 
 export function EditPanel({ onOpenConvert }: EditPanelProps) {
-  const { editMode, setEditMode, tool, setTool, edits, getEdits, undo, redo, canUndo, canRedo, reset, engineReady, setEngineReady, bumpEngineRevision, commitActiveEdit } = useEditStore()
+  const { editMode, setEditMode, tool, setTool, edits, getEdits, undo, redo, canUndo, canRedo, reset, engineReady, setEngineReady, bumpEngineRevision, triggerWave, commitActiveEdit, applied, setApplied } = useEditStore()
+  const { setActiveTool } = useAnnotationStore()
   const { file, openFile, updateBytes, undoSteps, redoSteps, undoLastOp, redoLastOp, clear: clearFile } = useFileStore()
   const [running, setRunning] = useState(false)
   const [error,   setError]   = useState<string | null>(null)
-  const [applied, setApplied] = useState(false)
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false)
   const [leaveReason, setLeaveReason] = useState<'back' | 'reload'>('back')
+  const [showSaveAs, setShowSaveAs] = useState(false)
   const uploadInputRef = useRef<HTMLInputElement>(null)
 
   const handleUploadInvoice = () => {
@@ -39,6 +42,7 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
       if (engineReady) {
         await closeEditSession().catch(() => {})
       }
+      setApplied(false)
       reset()
       await openFile(f)
     } catch (err) {
@@ -64,14 +68,16 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
       if (leaveReason === 'reload') {
         window.location.reload()
       } else {
+        setApplied(false)
         reset()
         clearFile()
       }
     }
   }
 
-  const handleDownload = async () => {
+  const performDownload = async (chosenName: string) => {
     if (!file) return
+    setShowSaveAs(false)
     setRunning(true)
     setError(null)
     try {
@@ -87,14 +93,19 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
         bytesToDownload = await runOp({ op: 'editPage', file: bytesToDownload, edits: currentEdits })
       }
 
-      const name = file.name.endsWith('.pdf') ? file.name : `${file.name}.pdf`
-      downloadBytes(bytesToDownload, name)
+      const finalName = chosenName.toLowerCase().endsWith('.pdf') ? chosenName : `${chosenName}.pdf`
+      downloadBytes(bytesToDownload, finalName)
     } catch (e) {
       console.error('Download failed:', e)
       setError(String(e).replace(/^Error:\s*/, ''))
     } finally {
       setRunning(false)
     }
+  }
+
+  const handleDownload = () => {
+    if (!file) return
+    setShowSaveAs(true)
   }
 
   const apply = async () => {
@@ -116,8 +127,8 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
         bytes = await runOp({ op: 'editPage', file: bytes, edits: currentEdits })
       }
       updateBytes(bytes)
-      setApplied(true)
       reset()
+      setApplied(true)
     } catch (e) {
       setError(String(e).replace(/^Error:\s*/, ''))
     } finally {
@@ -155,7 +166,7 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
       undoLastOp()
       setApplied(false)
     }
-  }, [edits.length, undo, engineReady, bumpEngineRevision, undoSteps, undoLastOp, setEngineReady])
+  }, [edits.length, undo, engineReady, bumpEngineRevision, undoSteps, undoLastOp, setEngineReady, setApplied])
 
   const handleRedo = useCallback(async () => {
     if (canRedo) {
@@ -248,9 +259,19 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
   if (!file) return null
 
   const handleEnterEdit = () => {
+    setApplied(false)
     if (!editMode) setEditMode(true)
   }
 
+  const handleContinueEditing = () => {
+    setApplied(false)
+    setEditMode(true)
+    setTool('select')
+    setActiveTool(null)
+    triggerWave()
+  }
+
+  const isPostApply = applied && edits.length === 0
   const hasCanUndo = canUndo || undoSteps > 0 || engineReady
   const hasCanRedo = canRedo || redoSteps > 0 || engineReady
 
@@ -273,7 +294,7 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
         engineReady={engineReady}
         canUndo={hasCanUndo}
         canRedo={hasCanRedo}
-        onTool={(t: EditTool) => { setTool(t) }}
+        onTool={(t: EditTool) => { setApplied(false); setTool(t) }}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onDownload={handleDownload}
@@ -282,6 +303,15 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
         onOpenConvert={onOpenConvert}
         onBack={handleBackRequest}
       />
+
+      {/* Save PDF As modal for custom filename */}
+      {showSaveAs && (
+        <SaveAsModal
+          defaultName={file.name}
+          onConfirm={performDownload}
+          onCancel={() => setShowSaveAs(false)}
+        />
+      )}
 
       {/* Confirmation modal before leaving or reloading page */}
       {showLeaveConfirm && (
@@ -304,8 +334,9 @@ export function EditPanel({ onOpenConvert }: EditPanelProps) {
           editCount={edits.length}
           engineReady={engineReady}
           running={running}
-          applied={applied || undoSteps > 0}
+          applied={isPostApply}
           onApply={apply}
+          onContinueEditing={handleContinueEditing}
           onDownload={handleDownload}
         />
       )}

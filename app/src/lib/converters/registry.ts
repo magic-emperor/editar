@@ -6,6 +6,8 @@ import { cloudOffice2Pdf, cloudTranslatePdf } from './cloud'
 
 export type FormatId = 'pdf' | 'png' | 'jpg' | 'webp' | 'txt' | 'docx' | 'xlsx' | 'pptx'
 
+export type ImagePdfPageSize = 'fit' | 'a4' | 'letter'
+
 export interface ConvertInput {
   pdf?:   { docId: string; bytes: Uint8Array; name: string; pageCount: number }
   files?: File[]
@@ -15,6 +17,7 @@ export interface ConvertOptions {
   quality:    number              // 0..1 for lossy encoders
   format:     'png' | 'jpg' | 'webp'
   maxDim:     number | null       // max pixel dimension for resize (null = keep original)
+  pageSize?:  ImagePdfPageSize    // page size preset for Images→PDF
   serverUrl:  string              // base URL of the local conversion server
   useServer?: boolean             // opt-in: route digital PDF→Word through the server (faithful layout)
   sourceLang?: string             // 'auto' or Argos ISO code — for Translate PDF
@@ -27,7 +30,7 @@ export interface ConvertResult {
   meta?:  Record<string, unknown>  // optional per-converter metadata (e.g. { scanned: true })
 }
 
-export type OptionKey = 'scale' | 'quality' | 'imageFormat' | 'resize' | 'sourceLang' | 'targetLang' | 'ocrLanguage'
+export type OptionKey = 'scale' | 'quality' | 'imageFormat' | 'resize' | 'pageSize' | 'sourceLang' | 'targetLang' | 'ocrLanguage'
 
 export interface Converter {
   id:      string
@@ -63,7 +66,7 @@ export const CONVERTERS: Converter[] = [
 
   // ── From image files (local) ──
   { id: 'img2pdf', label: 'Images → PDF', kind: 'local', source: 'images', multi: true,
-    accept: 'image/*', options: ['resize'], run: imagesToPdf,
+    accept: 'image/*', options: ['pageSize', 'resize'], run: imagesToPdf,
     note: 'Combines images into one PDF, a page per image.' },
   { id: 'img2img', label: 'Convert Images', kind: 'local', source: 'images', multi: true,
     accept: 'image/*', options: ['imageFormat', 'quality', 'resize'], run: imageToImage,

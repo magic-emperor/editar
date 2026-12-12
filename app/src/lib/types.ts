@@ -20,10 +20,12 @@ export interface TextItem {
 
 // Result of extracting a page's text layer.
 export interface PageTextLayer {
-  items:     TextItem[]
-  source:    'native' | 'ocr' | 'empty'  // 'empty' = no text found at all
-  pageWidth:  number  // page width in PDF points (for overlay scaling)
-  pageHeight: number  // page height in PDF points
+  items:       TextItem[]
+  source:      'native' | 'ocr' | 'empty'  // 'empty' = no text found at all
+  pageWidth:   number  // page width in PDF points (for overlay scaling)
+  pageHeight:  number  // page height in PDF points
+  hasImage?:   boolean // true when page paints raster image(s) (scanned/hybrid detection)
+  nativeChars?: number // count of native non-space characters extracted
 }
 
 // ─── Phase 5: Live Tables ──────────────────────────────────────────────────────
@@ -93,6 +95,6 @@ export interface EditStyle {
 // from the source TextItem so export can draw at the true baseline instead of guessing
 // top + 0.8*size. Undefined for 'add' edits (no source item — there's nothing to click).
 export type EditOp =
-  | { id: string; kind: 'replace'; page: number; bbox: EditRect; newText: string; style: EditStyle; bg: RGB; baselineY?: number }
+  | { id: string; kind: 'replace'; page: number; bbox: EditRect; coverBox?: EditRect; newText: string; style: EditStyle; bg: RGB; baselineY?: number }
   | { id: string; kind: 'add';     page: number; bbox: EditRect; newText: string; style: EditStyle; baselineY?: number }
   | { id: string; kind: 'redact';  page: number; bbox: EditRect; fill: RGB }

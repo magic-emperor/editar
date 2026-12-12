@@ -136,8 +136,9 @@ export async function imagesToPdf(input: ConvertInput, opts: ConvertOptions): Pr
     if (/jpe?g/i.test(f.type)) return { bytes: await fileBytes(f), mime: 'image/jpeg' }
     return { bytes: await transcode(f, 'image/png', 1, null), mime: 'image/png' }
   }))
-  const pdf = await runOp({ op: 'imagesToPdf', images })
-  return { files: [{ name: 'combined.pdf', bytes: pdf, mime: 'application/pdf' }] }
+  const pdf = await runOp({ op: 'imagesToPdf', images, pageSize: opts.pageSize })
+  const baseName = files[0].name.replace(/\.[^.]+$/, '').trim() || 'document'
+  return { files: [{ name: `${baseName}.pdf`, bytes: pdf, mime: 'application/pdf' }] }
 }
 
 // ── PDF → Word (.docx) — smart, OCR-aware, 100% local by default ──
