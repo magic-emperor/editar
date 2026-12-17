@@ -119,3 +119,23 @@
   margin: 0.5rem 0 0; max-width: 340px; line-height: 1.5;
 }
 .errMsg { font-size: 0.875rem; color: #993d31; font-family: var(--font-ui); }
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-shrink: 0;
+}
+
+:global([data-theme="dark"]) .logoText {
+  color: var(--ink);
+}
+:global([data-theme="dark"]) .backBtn {
+  background: var(--paper-sunken);
+  border-color: var(--hairline);
+  color: var(--ink);
+}
+:global([data-theme="dark"]) .backBtn:hover {
+  background: #272422;
+  border-color: var(--ink-faint);
+}

@@ -6,7 +6,7 @@ import { getEmbeddedFontBytes, preloadPageFonts } from '../../lib/textExtract'
 import { textColorAt } from '../../lib/pdfEngine'
 import { classifyFamily } from '../../lib/fontClassify'
 import { initEditSession, getPageModel, commitLineEdit, commitRunV2Edit, redactArea } from '../../lib/editEngine/editEngine'
-import type { PageModel, EditLine } from '../../lib/editEngine/types'
+import type { PageModel, EditLine, EditRun } from '../../lib/editEngine/types'
 // DISABLED (true-edit A6): IntelliFont's visual matcher (identify_from_buffer) returns
 // wrong families for every Latin font tested — see phase0/PHASE0_REPORT.md §5
 // ("Architecture constraint #2"). classifyFamily from the embedded font's own name table
@@ -165,8 +165,50 @@ interface Editing {
   bg?: RGB  // true-edit A5: sampled background colour (replace only); undefined for 'add'
   initialCaret?: [number, number] // [startOffset, endOffset]
   engineLineId?: string
-  engineRunObjIndex?: number  // object index of the specific run being edited (for commitRun)
+  engineRunObjIndex?: number  // primary object index of the run(s) being edited
+  engineRunObjIndices?: number[] // all contiguous sub-run object indices covered by this edit
   userMoved?: boolean
+}
+
+const BULLET_ONLY_RE = /^[•·▪▫◦‣⁃\-*–—]$/
+
+function runsSharePhraseStyle(a: EditRun, b: EditRun): boolean {
+  if (BULLET_ONLY_RE.test(a.text.trim()) || BULLET_ONLY_RE.test(b.text.trim())) return false
+  const gap = b.left - a.right
+  const maxGap = Math.max(4, Math.min(a.fontSize, b.fontSize) * 0.75)
+  if (gap > maxGap) return false
+  if (Math.abs(a.fontSize - b.fontSize) > Math.max(1, a.fontSize * 0.12)) return false
+  if (
+    Math.abs(a.color[0] - b.color[0]) > 15 ||
+    Math.abs(a.color[1] - b.color[1]) > 15 ||
+    Math.abs(a.color[2] - b.color[2]) > 15
+  ) return false
+  const ca = classifyFamily(a.fontName || '')
+  const cb = classifyFamily(b.fontName || '')
+  return ca.bold === cb.bold && ca.italic === cb.italic
+}
+
+/** Merge contiguous same-style runs on a line so split words/kerning chunks edit as one phrase. */
+function selectPhraseRuns(runs: EditRun[], clicked: EditRun): EditRun[] {
+  const idx = runs.indexOf(clicked)
+  if (idx < 0 || runs.length <= 1) return [clicked]
+  let start = idx
+  while (start > 0 && runsSharePhraseStyle(runs[start - 1], runs[start])) start--
+  let end = idx
+  while (end < runs.length - 1 && runsSharePhraseStyle(runs[end], runs[end + 1])) end++
+  return runs.slice(start, end + 1)
+}
+
+function joinRunsText(runs: EditRun[]): string {
+  let out = ''
+  for (let i = 0; i < runs.length; i++) {
+    if (i > 0) {
+      const prev = runs[i - 1]
+      if (runs[i].left - prev.right > prev.fontSize * 0.1) out += ' '
+    }
+    out += runs[i].text
+  }
+  return out
 }
 
 function caretFromPoint(x: number, y: number): { node: Node; offset: number } | null {
@@ -189,7 +231,7 @@ function caretFromPoint(x: number, y: number): { node: Node; offset: number } | 
 // function wordAt(text: string, off: number): [number, number] | null { ... }
 
 export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Props) {
-  const { tool, edits, addEdit, updateEdit, removeEdit, engineReady, setEngineReady, bumpEngineRevision, setEditingEngineLineId, waveTrigger, waveOrigin, triggerWave, registerCommitHandler, highlightOcr, setHighlightOcr, setApplied } = useEditStore()
+  const { tool, edits, addEdit, updateEdit, removeEdit, engineReady, setEngineReady, bumpEngineRevision, setEditingEngineLineId, setEditingEngineRunIndices, waveTrigger, waveOrigin, triggerWave, registerCommitHandler, highlightOcr, setHighlightOcr, setApplied } = useEditStore()
   const [layer,   setLayer]   = useState<PageTextLayer | null>(() => getCachedTextLayer(docId, pageIndex) ?? null)
   const [pageModel, setPageModel] = useState<PageModel | null>(null)
   const [editing, setEditing] = useState<Editing | null>(null)
@@ -222,10 +264,12 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
   // Also bump revision so PageCanvas re-renders with the hide applied.
   useEffect(() => {
     const lineId = editing?.engineLineId ?? null
+    const runIndices = editing?.engineRunObjIndices ?? null
     setEditingEngineLineId(lineId)
+    setEditingEngineRunIndices(runIndices)
     if (engineReady) bumpEngineRevision()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editing?.engineLineId, engineReady])
+  }, [editing?.engineLineId, editing?.engineRunObjIndices, engineReady])
 
   // Layer 1D: When an engine edit starts, delay showing the textarea until
   // PDFium has had time to re-render with the text hidden (render mode 3).
@@ -690,11 +734,16 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
       editable: true,
     }
 
-    const fontName = targetRun.fontName || ''
+    // Merge tightly-spaced same-style sub-runs so split words/sentences edit cleanly as one unit
+    // without leaving trailing sub-runs behind to overlap when committed.
+    const phraseRuns = clickedRun ? selectPhraseRuns(line.runs, clickedRun) : [targetRun]
+    const primaryRun = phraseRuns[0]
+
+    const fontName = primaryRun.fontName || ''
     const classification = classifyFamily(fontName)
     const style: EditStyle = {
-      size:      targetRun.fontSize || line.fontSize,
-      color:     [targetRun.color[0] / 255, targetRun.color[1] / 255, targetRun.color[2] / 255],
+      size:      primaryRun.fontSize || line.fontSize,
+      color:     [primaryRun.color[0] / 255, primaryRun.color[1] / 255, primaryRun.color[2] / 255],
       bold:      classification.bold,
       italic:    classification.italic,
       family:    classification.family,
@@ -714,38 +763,57 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
       }
     }
 
-    const isMultiRun = line.runs.length > 1 && clickedRun
-    const textToEdit = isMultiRun ? targetRun.text : line.text
-    // Keep initial box snug around the engine run/line so resize handle sits cleanly on the box corner.
-    const extraW = isMultiRun ? Math.min(8, targetRun.fontSize * 0.45) : Math.min(10, line.fontSize * 0.5)
-    const bbox: EditRect = isMultiRun
+    const coversWholeLine = !clickedRun || phraseRuns.length === line.runs.length
+    const textToEdit = coversWholeLine ? line.text : joinRunsText(phraseRuns)
+    const pLeft   = Math.min(...phraseRuns.map(r => r.left))
+    const pTop    = Math.min(...phraseRuns.map(r => r.top))
+    const pRight  = Math.max(...phraseRuns.map(r => r.right))
+    const pBottom = Math.max(...phraseRuns.map(r => r.bottom))
+
+    // Adjust caret offset from full-line span text to the selected phrase slice
+    let prefixLen = 0
+    if (!coversWholeLine && line.runs.length > 1) {
+      const startRunIdx = line.runs.indexOf(phraseRuns[0])
+      if (startRunIdx > 0) {
+        const beforeRuns = line.runs.slice(0, startRunIdx)
+        prefixLen = joinRunsText(beforeRuns).length
+        const prev = beforeRuns[beforeRuns.length - 1]
+        if (phraseRuns[0].left - prev.right > prev.fontSize * 0.1) prefixLen += 1
+      }
+    }
+    const phraseCaret = Math.max(0, Math.min(textToEdit.length, off - prefixLen))
+
+    // Keep initial box snug around the phrase so resize handle sits cleanly on the box corner.
+    const extraW = Math.min(10, (primaryRun.fontSize || line.fontSize) * 0.5)
+    const bbox: EditRect = coversWholeLine
       ? {
-          x: targetRun.left,
-          y: targetRun.top,
-          w: Math.max(targetRun.right - targetRun.left + extraW, 32),
-          h: Math.max(targetRun.bottom - targetRun.top + 2, targetRun.fontSize * 1.15),
-        }
-      : {
           x: line.left,
           y: line.top,
           w: Math.max(line.right - line.left + extraW, 40),
           h: Math.max(line.bottom - line.top + 2, line.fontSize * 1.15),
         }
+      : {
+          x: pLeft,
+          y: pTop,
+          w: Math.max(pRight - pLeft + extraW, 32),
+          h: Math.max(pBottom - pTop + 2, primaryRun.fontSize * 1.15),
+        }
 
     opening.current = true
     setEditing({
-      kind:               'replace',
+      kind:                'replace',
       bbox,
-      initialBbox:        { ...bbox },
-      original:           textToEdit,
-      value:              textToEdit,
+      initialBbox:         { ...bbox },
+      original:            textToEdit,
+      value:               textToEdit,
       style,
-      initialStyle:       style,
-      baselineY:          targetRun.baseline,
-      bg:                 [1, 1, 1],
-      initialCaret:       [Math.min(off, textToEdit.length), Math.min(off, textToEdit.length)],
-      engineLineId:       line.id,
-      engineRunObjIndex:  targetRun.index,
+      initialStyle:        style,
+      baselineY:           primaryRun.baseline,
+      bg:                  [1, 1, 1],
+      initialCaret:        [phraseCaret, phraseCaret],
+      engineLineId:        line.id,
+      engineRunObjIndex:   primaryRun.index,
+      engineRunObjIndices: clickedRun ? phraseRuns.map(r => r.index) : undefined,
     })
   }
 
@@ -781,14 +849,15 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
           try {
             let res: { model: PageModel }
             if (cur.engineRunObjIndex !== undefined) {
-              // V2: Remove original text object + create fresh one with new text, styles, and position.
+              // V2: Remove original split text object(s) + create fresh one with new text, styles, and position.
               res = await commitRunV2Edit(
                 pageIndex,
                 cur.engineRunObjIndex,
                 t,
                 cur.style,
                 newPos,
-                initialPos
+                initialPos,
+                cur.engineRunObjIndices,
               )
             } else {
               // Fallback: line-level commit (single-run lines or legacy path)
@@ -839,7 +908,15 @@ export function EditLayer({ docId, bytes, pageIndex, zoom, ptToPx, active }: Pro
     if (editing.engineLineId) {
       try {
         if (editing.engineRunObjIndex !== undefined) {
-          const res = await commitRunV2Edit(pageIndex, editing.engineRunObjIndex, '', editing.style)
+          const res = await commitRunV2Edit(
+            pageIndex,
+            editing.engineRunObjIndex,
+            '',
+            editing.style,
+            undefined,
+            undefined,
+            editing.engineRunObjIndices,
+          )
           setPageModel(res.model)
           setApplied(false)
           bumpEngineRevision()

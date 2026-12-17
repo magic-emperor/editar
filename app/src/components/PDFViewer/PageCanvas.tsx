@@ -43,7 +43,7 @@ export function PageCanvas({
   const renderedAt   = useRef<number>(-1)
   const visible      = useRef(false)
   const [isVisible, setIsVisible] = useState(false)
-  const { editMode, engineReady, engineRevision, editingEngineLineId } = useEditStore()
+  const { editMode, engineReady, engineRevision, editingEngineLineId, editingEngineRunIndices } = useEditStore()
   const { aiMode }     = useAIStore()
   const { activeTool } = useAnnotationStore()
 
@@ -63,7 +63,7 @@ export function PageCanvas({
       // Pass editingEngineLineId so the worker temporarily hides that line's
       // original text objects — the transparent textarea sits in their place,
       // making it feel like you are editing the PDF directly (Sejda approach).
-      renderEnginePage(pageIndex, scale, editingEngineLineId ?? undefined)
+      renderEnginePage(pageIndex, scale, editingEngineLineId ?? undefined, editingEngineRunIndices ?? undefined)
         .then(bitmap => {
           const canvas = canvasRef.current
           if (!canvas) { bitmap.close(); return }
@@ -91,12 +91,12 @@ export function PageCanvas({
       bitmap.close()
       renderedAt.current = scale
     }).catch(() => {/* cancelled or worker error — already handled by engine */})
-  }, [docId, pageIndex, editMode, engineReady, editingEngineLineId])
+  }, [docId, pageIndex, editMode, engineReady, editingEngineLineId, editingEngineRunIndices])
 
   // Re-render when scale, editMode or engineRevision changes and page is already visible
   useEffect(() => {
     if (visible.current) doRender()
-  }, [renderScale, editMode, engineReady, engineRevision, editingEngineLineId, doRender])
+  }, [renderScale, editMode, engineReady, engineRevision, editingEngineLineId, editingEngineRunIndices, doRender])
 
   // Virtualization: render when in viewport ±600px, release when far away
   useEffect(() => {

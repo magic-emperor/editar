@@ -3,6 +3,7 @@ import type { EditTool } from '../../lib/editStore'
 import { useEditStore } from '../../lib/editStore'
 import { useAnnotationStore } from '../../lib/annotationStore'
 import { DesignerCredit } from '../common/DesignerCredit'
+import { ThemeToggleButton } from '../common/ThemeToggleButton'
 import styles from './TopToolbar.module.css'
 
 export interface TopToolbarProps {
@@ -121,6 +122,7 @@ export function TopToolbar({
               </div>
             )}
           </div>
+          <ThemeToggleButton compact />
           <span className={styles.helpLink}>Help</span>
           {/* <div className={styles.avatar} title="User">FZ</div> */}
         </div>

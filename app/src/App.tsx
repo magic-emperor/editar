@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useFileStore } from './lib/fileStore'
+import { useTheme } from './lib/theme'
 import { DropZone } from './components/DropZone/DropZone'
 import { PDFViewer } from './components/PDFViewer/PDFViewer'
 import { EditPanel } from './components/Toolbar/EditPanel'
@@ -12,8 +13,6 @@ import { ViewerPage } from './components/ViewerPage/ViewerPage'
 import { MakerIntro } from './components/MakerIntro/MakerIntro'
 import styles from './App.module.css'
 
-type Theme = 'warm' | 'dark'
-
 function ViewerLayout({ onOpenConvert }: { onOpenConvert: () => void }) {
   return (
     <div className={styles.viewerLayout}>
@@ -25,10 +24,10 @@ function ViewerLayout({ onOpenConvert }: { onOpenConvert: () => void }) {
 
 export default function App() {
   const { file } = useFileStore()
+  const [theme, , toggleTheme] = useTheme()
 
   const [activeTool,  setActiveTool]  = useState<string | null>(null)
   const [convertOpen, setConvertOpen] = useState(false)
-  const [theme, setTheme] = useState<Theme>('warm')
   const [showIntro, setShowIntro] = useState(() => {
     try {
       return !sessionStorage.getItem('editar_intro_seen')
@@ -44,17 +43,12 @@ export default function App() {
     } catch {}
   }
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : ''
-  }, [theme])
-
   // Always start at the top when switching between home, tool pages, and viewer
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
   }, [activeTool, file])
 
   const goBack = () => setActiveTool(null)
-  const toggleTheme = () => setTheme(t => t === 'warm' ? 'dark' : 'warm')
 
   // When ViewerPage loads a PDF it populates fileStore; clear the tool route
   // so the viewer layout takes over. Must run in an effect, not during render.

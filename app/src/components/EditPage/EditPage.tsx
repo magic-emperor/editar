@@ -11,6 +11,7 @@ import { TextPreviewPanel } from '../common/TextPreviewPanel'
 import { EditableFileName } from '../common/EditableFileName'
 import { SiteFooter } from '../Footer/SiteFooter'
 import { DesignerCredit } from '../common/DesignerCredit'
+import { ThemeToggleButton } from '../common/ThemeToggleButton'
 import styles from './EditPage.module.css'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -392,7 +393,10 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
           </div>
         </div>
         <DesignerCredit />
-        <span className={styles.badge}>LOCAL</span>
+        <div className={styles.headerActions}>
+          <ThemeToggleButton compact />
+          <span className={styles.badge}>LOCAL</span>
+        </div>
       </header>
 
       <div className={styles.body}>

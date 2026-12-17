@@ -43,6 +43,8 @@ interface EditStoreCtx {
    *  textarea appears to edit the PDF directly — no white patch behind the text. */
   editingEngineLineId: string | null
   setEditingEngineLineId: (id: string | null) => void
+  editingEngineRunIndices: number[] | null
+  setEditingEngineRunIndices: (ids: number[] | null) => void
   registerCommitHandler: (fn: (() => Promise<void>) | null) => void
   commitActiveEdit: () => Promise<void>
   getEdits: () => EditOp[]
@@ -65,6 +67,7 @@ export function EditStoreProvider({ children }: { children: ReactNode }) {
   const [waveTrigger, setWaveTrigger] = useState(0)
   const [waveOrigin,  setWaveOrigin]  = useState<{ x: number; y: number } | null>(null)
   const [editingEngineLineId, setEditingEngineLineId] = useState<string | null>(null)
+  const [editingEngineRunIndices, setEditingEngineRunIndices] = useState<number[] | null>(null)
   const [highlightOcr, setHighlightOcr] = useState(true)
   const [applied, setApplied] = useState(false)
   const redo = useRef<EditOp[]>([])
@@ -132,6 +135,7 @@ export function EditStoreProvider({ children }: { children: ReactNode }) {
     setEditMode(true)
     setEngineReady(false)
     setEditingEngineLineId(null)
+    setEditingEngineRunIndices(null)
   }, [])
 
   return (
@@ -143,6 +147,7 @@ export function EditStoreProvider({ children }: { children: ReactNode }) {
       engineReady, setEngineReady, engineRevision, bumpEngineRevision,
       waveTrigger, waveOrigin, triggerWave,
       editingEngineLineId, setEditingEngineLineId,
+      editingEngineRunIndices, setEditingEngineRunIndices,
       registerCommitHandler, commitActiveEdit,
       getEdits,
       highlightOcr, setHighlightOcr,

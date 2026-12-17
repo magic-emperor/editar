@@ -10,16 +10,51 @@
   color: #57534e;
   display: inline-flex;
   align-items: center;
-  gap: 0.38rem;
   background: #ffffff;
   border: 1px solid rgba(153, 61, 49, 0.22);
-  padding: 0.3rem 0.95rem;
+  padding: 0.22rem 0.65rem 0.22rem 0.72rem;
   border-radius: 9999px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(153, 61, 49, 0.05);
   letter-spacing: -0.01em;
   overflow: hidden;
-  transition: all 200ms ease;
+  isolation: isolate;
+  transition: border-color 200ms ease, box-shadow 200ms ease, transform 200ms ease, background 200ms ease;
   user-select: none;
+}
+
+/* Perimeter edge spinner synchronized with the moving pen */
+.pillBeam {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  pointer-events: none;
+  z-index: 4;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  overflow: hidden;
+}
+
+.pillBeamRotor {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 140%;
+  aspect-ratio: 1;
+  background: conic-gradient(
+    from -90deg,
+    transparent 0deg,
+    transparent 45deg,
+    rgba(192, 82, 64, 0.3) 74deg,
+    #993d31 86deg,
+    #d4694f 94deg,
+    rgba(192, 82, 64, 0.25) 106deg,
+    transparent 130deg,
+    transparent 360deg
+  );
+  transform: translate(-50%, -50%) rotate(270deg);
+  will-change: transform, opacity;
 }
 
 /* Subtle light shine traversing the badge */
@@ -57,26 +92,112 @@
   transform: translateY(-1px);
 }
 
-.designerSparkle {
-  font-size: 0.8rem;
-  display: inline-block;
-  animation: sparklePulse 2.4s ease-in-out infinite;
+/* Extra right parking bay (27px = 19px pen + 8px gap) so pen never overlaps "Aien" */
+.stage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  padding-right: 27px;
 }
 
-@keyframes sparklePulse {
-  0%, 100% {
-    transform: scale(1) rotate(0deg);
-    opacity: 0.85;
-  }
-  50% {
-    transform: scale(1.25) rotate(15deg);
-    opacity: 1;
-    filter: drop-shadow(0 0 5px rgba(153, 61, 49, 0.5));
-  }
+/* ── Animated Swiss Orbital Nib Icon ── */
+.crest {
+  position: relative;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  color: #1c1917;
+  flex-shrink: 0;
+  will-change: transform;
+}
+
+.crestSvg {
+  width: 19px;
+  height: 19px;
+  overflow: visible;
+}
+
+.crestRing {
+  transform-origin: 12px 12px;
+  animation: orbitSpin 12s linear infinite reverse;
+}
+
+.crestArc {
+  transform-origin: 12px 12px;
+  animation: orbitSpin 3.2s cubic-bezier(0.55, 0.25, 0.45, 0.75) infinite;
+}
+
+.nibGroup {
+  transform-origin: 12px 12px;
+  will-change: transform;
+}
+
+.crestNib {
+  transform-origin: 12px 12px;
+  animation: nibFloat 2.8s ease-in-out infinite;
+}
+
+.crestDot {
+  transform-origin: 7.6px 16.4px;
+  animation: inkPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes orbitSpin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes nibFloat {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  50%      { transform: translate(0.7px, -0.7px) rotate(4deg); }
+}
+
+@keyframes inkPulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.85); }
+  50%      { opacity: 1;    transform: scale(1.25); }
+}
+
+/* ── Dual-pass Text Layers (Paper Base vs High-Contrast Ink Inversion Ribbon) ── */
+.textWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9999px;
+  overflow: hidden;
+}
+
+.contentStage,
+.contentInk {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.14rem 0.56rem;
+  border-radius: 9999px;
+  will-change: clip-path;
+}
+
+.contentStage {
+  position: relative;
+  z-index: 1;
+}
+
+.contentInk {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  user-select: none;
+  /* Dramatic Editorial Ink & Ember Inversion Pass on Light Capsule */
+  background: linear-gradient(90deg, #1a1615 0%, #311a16 62%, #7d2f25 100%);
+  clip-path: inset(0 100% 0 0);
 }
 
 .designerText {
   color: #6a635d;
+  white-space: nowrap;
 }
 
 .designerLink {
@@ -85,7 +206,8 @@
   font-weight: 600;
   border-bottom: 1.5px solid rgba(153, 61, 49, 0.35);
   padding-bottom: 1px;
-  transition: all 160ms ease;
+  transition: color 160ms ease, border-color 160ms ease;
+  white-space: nowrap;
 }
 
 .designerLink:hover {
@@ -93,7 +215,7 @@
   border-bottom-color: #c05240;
 }
 
-/* Tester credit for Aien — clearly visible */
+/* Tester credit for Aien */
 .testerSecret {
   display: inline-flex;
   align-items: center;
@@ -107,6 +229,7 @@
   margin-left: 0.35rem;
   border-left: 1px solid rgba(0, 0, 0, 0.12);
   padding-left: 0.45rem;
+  white-space: nowrap;
 }
 
 .testerDot {
@@ -119,22 +242,123 @@
   transition: color 150ms ease;
 }
 
-.testerName strong {
-  font-weight: 700;
+/* ── Painted Typography on Dark Ink Ribbon (Light Mode Pass) ── */
+.designerTextInk {
+  color: #e7dfd8;
+  white-space: nowrap;
+}
+
+.designerLinkInk {
+  color: #ffb89c;
+  font-weight: 600;
+  font-style: italic;
+  border-bottom: 1.5px solid rgba(255, 184, 156, 0.7);
+  padding-bottom: 1px;
+  white-space: nowrap;
+}
+
+.testerSecretInk {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: #e7dfd8;
+  font-size: 0.76rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  margin-left: 0.35rem;
+  border-left: 1px solid rgba(255, 255, 255, 0.24);
+  padding-left: 0.45rem;
+  white-space: nowrap;
+}
+
+.testerNameInk {
+  color: #e7dfd8;
+}
+
+.testerNameInk strong {
+  color: #ffd089;
+}
+
+/* ── Dark Mode Support ── */
+:global([data-theme="dark"]) .designerBadge {
+  background: #191817;
+  color: #c7c1ba;
+  border-color: rgba(224, 99, 79, 0.28);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+:global([data-theme="dark"]) .pillBeamRotor {
+  background: conic-gradient(
+    from -90deg,
+    transparent 0deg,
+    transparent 45deg,
+    rgba(224, 122, 98, 0.42) 74deg,
+    #e07a62 86deg,
+    rgba(244, 242, 239, 0.92) 94deg,
+    rgba(224, 122, 98, 0.35) 106deg,
+    transparent 130deg,
+    transparent 360deg
+  );
+}
+:global([data-theme="dark"]) .designerBadge::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 45%,
+    rgba(224, 99, 79, 0.18) 70%,
+    transparent 100%
+  );
+}
+:global([data-theme="dark"]) .crest {
+  color: #f4f2ef;
+}
+:global([data-theme="dark"]) .crestArc {
+  stroke: #e07a62;
+}
+:global([data-theme="dark"]) .crestDot {
+  fill: #e07a62;
+}
+:global([data-theme="dark"]) .designerText,
+:global([data-theme="dark"]) .testerSecret,
+:global([data-theme="dark"]) .testerName {
+  color: #a8a29e;
+}
+:global([data-theme="dark"]) .testerSecret {
+  border-left-color: rgba(255, 255, 255, 0.12);
+}
+:global([data-theme="dark"]) .designerLink {
+  color: #e07a62;
+  border-bottom-color: rgba(224, 122, 98, 0.45);
+}
+
+/* ── Dark Mode Paint-Pass Palette (Warm Cream Paper Inversion Ribbon) ── */
+:global([data-theme="dark"]) .contentInk {
+  background: linear-gradient(90deg, #fffdf9 0%, #f7efe6 70%, #f2dfd3 100%);
+}
+:global([data-theme="dark"]) .designerTextInk,
+:global([data-theme="dark"]) .testerSecretInk,
+:global([data-theme="dark"]) .testerNameInk {
+  color: #44403c;
+}
+:global([data-theme="dark"]) .testerSecretInk {
+  border-left-color: rgba(28, 25, 23, 0.18);
+}
+:global([data-theme="dark"]) .designerLinkInk {
   color: #993d31;
-  transition: color 150ms ease;
+  border-bottom-color: #993d31;
+}
+:global([data-theme="dark"]) .testerNameInk strong {
+  color: #993d31;
 }
 
-.testerSecret:hover .testerName {
-  color: #1c1917;
-}
-
-.testerSecret:hover .testerName strong {
-  color: #c05240;
-}
-
-@media (max-width: 768px) {
-  .wrap {
-    display: none;
+@media (prefers-reduced-motion: reduce) {
+  .designerBadge::after,
+  .crestRing,
+  .crestArc,
+  .crestNib,
+  .crestDot {
+    animation: none !important;
+  }
+  .pillBeamRotor {
+    opacity: 0.4;
   }
 }
