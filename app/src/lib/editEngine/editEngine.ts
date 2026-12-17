@@ -46,11 +46,16 @@ function send<T extends EditWorkerRes>(
 
 // Singleton promise — prevents two EditLayers (from a 2-page PDF) from both
 // sending 'init' to the worker, which would cause the second one to close the
-// doc the first one just loaded (cleanupDoc race).
+// doc the first one just loaded (cleanupDoc race). Track bytes ref so new docs reset cleanly.
 let _sessionInitPromise: Promise<void> | null = null
+let _sessionBytesRef: Uint8Array | null = null
 
 export async function initEditSession(bytes: Uint8Array): Promise<void> {
+  if (_sessionInitPromise && _sessionBytesRef !== bytes) {
+    await closeEditSession().catch(() => {})
+  }
   if (!_sessionInitPromise) {
+    _sessionBytesRef = bytes
     _sessionInitPromise = send<{ type: 'init'; id: string; ok: true }>({ type: 'init', bytes }).then(() => {})
   }
   return _sessionInitPromise
@@ -94,12 +99,14 @@ export async function commitRunV2Edit(
   newText: string,
   style?: { size?: number; color?: [number, number, number]; family?: string; bold?: boolean; italic?: boolean },
   newPos?: { x: number; y: number },
-  initialPos?: { x: number; y: number }
+  initialPos?: { x: number; y: number },
+  removeObjIndices?: number[],
 ): Promise<{ model: PageModel }> {
   const res = await send<{ type: 'commitRunV2'; id: string; ok: true; model: PageModel }>({
     type: 'commitRunV2',
     pageIndex,
     objIndex,
+    removeObjIndices,
     newText,
     style,
     newPos,
@@ -149,13 +156,15 @@ export async function redactArea(
 export async function renderEnginePage(
   pageIndex: number,
   scale: number,
-  hideLineId?: string
+  hideLineId?: string,
+  hideObjIndices?: number[],
 ): Promise<ImageBitmap> {
   const res = await send<{ type: 'renderPage'; id: string; ok: true; bitmap: ImageBitmap }>({
     type: 'renderPage',
     pageIndex,
     scale,
     hideLineId,
+    hideObjIndices,
   })
   return res.bitmap
 }
@@ -178,4 +187,5 @@ export async function closeEditSession(): Promise<void> {
   await send<{ type: 'close'; id: string; ok: true }>({ type: 'close' })
   // Reset singleton so next edit session (new PDF or re-open) re-inits cleanly
   _sessionInitPromise = null
+  _sessionBytesRef = null
 }

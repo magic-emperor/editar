@@ -874,3 +874,26 @@
   display: inline-block;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+:global([data-theme="dark"]) .logoText {
+  color: var(--ink);
+}
+:global([data-theme="dark"]) .backBtn,
+:global([data-theme="dark"]) .refreshBtn,
+:global([data-theme="dark"]) .moveBtn,
+:global([data-theme="dark"]) .pill {
+  background: var(--paper-sunken);
+  border-color: var(--hairline);
+  color: var(--ink);
+}
+:global([data-theme="dark"]) .pillActive {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+:global([data-theme="dark"]) .dropZone,
+:global([data-theme="dark"]) .previewPanel,
+:global([data-theme="dark"]) .resultCard {
+  background: var(--paper-card);
+  border-color: var(--hairline);
+}

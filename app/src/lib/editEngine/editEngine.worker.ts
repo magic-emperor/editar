@@ -1,4 +1,4 @@
-import { getPdfium, malloc, free, saveDocToBytes, writeUtf16Le } from './pdfium'
+import { getPdfium, malloc, free, saveDocToBytes, writeUtf16Le, getObjBounds } from './pdfium'
 import { buildPageModel } from './model'
 import { commitLine, redactRect } from './commit'
 import type { PageModel, CommitResult } from './types'
@@ -18,9 +18,9 @@ export type EditWorkerReq =
   | { type: 'hitTest'; id: string; pageIndex: number; x: number; y: number }
   | { type: 'commitLine'; id: string; pageIndex: number; lineId: string; newText: string }
   | { type: 'commitRun'; id: string; pageIndex: number; objIndex: number; newText: string }
-  | { type: 'commitRunV2'; id: string; pageIndex: number; objIndex: number; newText: string; style?: { size?: number; color?: [number, number, number]; family?: string; bold?: boolean; italic?: boolean }; newPos?: { x: number; y: number }; initialPos?: { x: number; y: number } }
+  | { type: 'commitRunV2'; id: string; pageIndex: number; objIndex: number; removeObjIndices?: number[]; newText: string; style?: { size?: number; color?: [number, number, number]; family?: string; bold?: boolean; italic?: boolean }; newPos?: { x: number; y: number }; initialPos?: { x: number; y: number } }
   | { type: 'redact'; id: string; pageIndex: number; rect: { left: number; top: number; right: number; bottom: number } }
-  | { type: 'renderPage'; id: string; pageIndex: number; scale: number; hideLineId?: string }
+  | { type: 'renderPage'; id: string; pageIndex: number; scale: number; hideLineId?: string; hideObjIndices?: number[] }
   | { type: 'undo'; id: string }
   | { type: 'redo'; id: string }
   | { type: 'save'; id: string }
@@ -211,12 +211,21 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
         // Matrix: 6 floats (a, b, c, d, e, f) = 24 bytes
         const matPtr = malloc(M, 24)
         P.FPDFPageObj_GetMatrix(obj, matPtr)
+        const origMat = [...new Float32Array(M.HEAPU8.buffer, matPtr, 6)]
+        const matScaleY = Math.hypot(origMat[2], origMat[3])
 
-        // Raw font size (the matrix already encodes effective scaling via m[2]/m[3])
+        // Raw font size (effective size = rawFontSize * matScaleY)
         const szPtr = malloc(M, 4)
         P.FPDFTextObj_GetFontSize(obj, szPtr)
-        let rawFontSize = new Float32Array(M.HEAPU8.buffer, szPtr, 1)[0]
+        const rawFontSize = new Float32Array(M.HEAPU8.buffer, szPtr, 1)[0]
         free(M, szPtr)
+        const effOrigSize = rawFontSize * (matScaleY > 0.001 ? matScaleY : 1)
+        const targetEffSize = (req.style?.size && req.style.size > 0) ? req.style.size : effOrigSize
+        if (matScaleY <= 0.001) {
+          const mf = new Float32Array(M.HEAPU8.buffer, matPtr, 6)
+          mf[0] = 1; mf[1] = 0; mf[2] = 0; mf[3] = 1
+        }
+        const createFontSize = matScaleY > 0.001 ? (targetEffSize / matScaleY) : targetEffSize
 
         // Fill color (RGBA, 0-255 each stored as uint32)
         const cPtr = malloc(M, 16)
@@ -224,8 +233,9 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
         const colorArr = [...new Uint32Array(M.HEAPU8.buffer, cPtr, 4)]
         free(M, cPtr)
         let [fillR, fillG, fillB, fillA] = colorArr
+        if (fillA === 0) fillA = 255
 
-        // Font handle + name
+        // Font handle + name + embedded status
         const origFont = P.FPDFTextObj_GetFont(obj)
         const fnBuf = malloc(M, 256)
         P.FPDFFont_GetBaseFontName(origFont, fnBuf, 256)
@@ -233,6 +243,8 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
         free(M, fnBuf)
 
         const subset = isSubsetFont(fontName)
+        const isEmbedded = origFont ? !!P.FPDFFont_GetIsEmbedded(origFont) : false
+        const opaqueFontRef = /^(cidfont|f\d+|tt\d+|t\d+|g_d\d+_f\d+)$/i.test(fontName)
 
         // Apply style overrides if user modified them in the formatting toolbar
         if (req.style?.color) {
@@ -241,9 +253,11 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
           fillB = Math.round(req.style.color[2] * 255)
           fillA = 255
         }
-        if (req.style?.size && req.style.size > 0) {
-          rawFontSize = req.style.size
-        }
+
+        const rawIndices = req.removeObjIndices && req.removeObjIndices.length > 0
+          ? req.removeObjIndices
+          : [req.objIndex]
+        const indicesToRemove = [...new Set(rawIndices)].sort((a, b) => b - a)
 
         // ── 2. Push undo snapshot while original is still in doc ──
 
@@ -252,13 +266,15 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
         if (undoStack.length > 20) undoStack.shift()
         redoStack = []
 
-        // ── 3. Remove original text object (physically deletes it from PDF) ──
-
-        P.FPDFPage_RemoveObject(page, obj)
-        P.FPDFPageObj_Destroy(obj)
-        // obj handle is now INVALID — never use it again
-
         if (!req.newText || req.newText.trim() === '') {
+          free(M, matPtr)
+          for (const idx of indicesToRemove) {
+            const remObj = P.FPDFPage_GetObject(page, idx)
+            if (remObj) {
+              P.FPDFPage_RemoveObject(page, remObj)
+              P.FPDFPageObj_Destroy(remObj)
+            }
+          }
           P.FPDFPage_GenerateContent(page)
           const v2Model = buildPageModel(P, M, page, req.pageIndex)
           pageModels.set(req.pageIndex, v2Model)
@@ -266,31 +282,51 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
           break
         }
 
-        // ── 4. Create a fresh text object ──
+        // ── 3. Create & validate replacement object BEFORE removing originals ──
+
+        if (req.newPos) {
+          const matFloats = new Float32Array(M.HEAPU8.buffer, matPtr, 6)
+          if (req.initialPos) {
+            const dx = req.newPos.x - req.initialPos.x
+            const dy = req.newPos.y - req.initialPos.y
+            matFloats[4] += dx
+            matFloats[5] -= dy
+          } else {
+            const pageH = P.FPDF_GetPageHeightF ? P.FPDF_GetPageHeightF(page) : P.FPDF_GetPageHeight(page)
+            matFloats[4] = req.newPos.x
+            matFloats[5] = pageH - (req.newPos.y + targetEffSize * 0.85)
+          }
+        }
 
         let newObj = 0
         let textOk = false
 
-        // Check if user requested a specific font family or bold/italic
         const userFamily = req.style?.family
         const userBold = req.style?.bold
         const userItalic = req.style?.italic
 
-        // Is bold or italic explicitly set?
         const isBold = userBold !== undefined ? userBold : /bold|black|heavy|semibold/i.test(fontName)
         const isItalic = userItalic !== undefined ? userItalic : /italic|oblique/i.test(fontName)
         const styleModified = userBold !== undefined || userItalic !== undefined || Boolean(userFamily)
 
-        // Strategy A: Try original font handle (only if user did NOT modify font/style and not subset)
-        if (!styleModified && !subset && origFont) {
+        // Strategy A: Original font handle ONLY when unembedded & non-subset & non-synthetic
+        // (embedded/CID subset fonts often lack reverse Unicode cmaps and render invisible glyphs).
+        if (!styleModified && !subset && !isEmbedded && !opaqueFontRef && origFont) {
           try {
-            newObj = P.FPDFPageObj_CreateTextObj(doc, origFont, rawFontSize)
+            newObj = P.FPDFPageObj_CreateTextObj(doc, origFont, createFontSize)
             if (newObj) {
+              P.FPDFPageObj_SetMatrix(newObj, matPtr)
               const wlen = (req.newText.length + 1) * 2
               const wp = malloc(M, wlen)
               writeUtf16Le(M, wp, req.newText)
               textOk = !!P.FPDFText_SetText(newObj, wp)
               free(M, wp)
+              if (textOk) {
+                const b = getObjBounds(P, M, newObj)
+                if ((b.right - b.left) <= 0.3 && (b.top - b.bottom) <= 0.3) {
+                  textOk = false
+                }
+              }
               if (!textOk) {
                 P.FPDFPageObj_Destroy(newObj)
                 newObj = 0
@@ -302,7 +338,7 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
           }
         }
 
-        // Strategy B: Standard font fallback or user-selected font
+        // Strategy B: Standard PDF font fallback or user-selected style
         if (!newObj || !textOk) {
           let stdName: string
           const fam = userFamily || (
@@ -328,44 +364,45 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
           }
 
           const stdFont = P.FPDFText_LoadStandardFont(doc, stdName)
-          if (!stdFont) throw new Error(`FPDFText_LoadStandardFont failed for: ${stdName}`)
+          if (!stdFont) {
+            free(M, matPtr)
+            throw new Error(`FPDFText_LoadStandardFont failed for: ${stdName}`)
+          }
 
-          newObj = P.FPDFPageObj_CreateTextObj(doc, stdFont, rawFontSize)
-          if (!newObj) throw new Error('FPDFPageObj_CreateTextObj failed with standard font')
+          newObj = P.FPDFPageObj_CreateTextObj(doc, stdFont, createFontSize)
+          if (!newObj) {
+            free(M, matPtr)
+            throw new Error('FPDFPageObj_CreateTextObj failed with standard font')
+          }
 
+          P.FPDFPageObj_SetMatrix(newObj, matPtr)
           const wlen = (req.newText.length + 1) * 2
           const wp = malloc(M, wlen)
           writeUtf16Le(M, wp, req.newText)
           textOk = !!P.FPDFText_SetText(newObj, wp)
           free(M, wp)
 
-          if (!textOk) throw new Error('FPDFText_SetText failed even on standard font')
-        }
-
-        // ── 5. Position new object at the location ──
-
-        if (req.newPos) {
-          const matFloats = new Float32Array(M.HEAPU8.buffer, matPtr, 6)
-          if (req.initialPos) {
-            const dx = req.newPos.x - req.initialPos.x
-            const dy = req.newPos.y - req.initialPos.y
-            matFloats[4] += dx
-            matFloats[5] -= dy
-          } else {
-            const pageH = P.FPDF_GetPageHeightF ? P.FPDF_GetPageHeightF(page) : P.FPDF_GetPageHeight(page)
-            matFloats[4] = req.newPos.x
-            matFloats[5] = pageH - (req.newPos.y + rawFontSize * 0.85)
+          if (!textOk) {
+            P.FPDFPageObj_Destroy(newObj)
+            free(M, matPtr)
+            throw new Error('FPDFText_SetText failed even on standard font')
           }
         }
 
-        P.FPDFPageObj_SetMatrix(newObj, matPtr)
         free(M, matPtr)
 
-        // ── 6. Apply fill color ──
+        // ── 4. Ensure visible render mode & color, then swap objects ──
 
+        P.FPDFTextObj_SetTextRenderMode(newObj, 0)
         P.FPDFPageObj_SetFillColor(newObj, fillR, fillG, fillB, fillA)
 
-        // ── 7. Insert into page and regenerate content stream ──
+        for (const idx of indicesToRemove) {
+          const remObj = P.FPDFPage_GetObject(page, idx)
+          if (remObj) {
+            P.FPDFPage_RemoveObject(page, remObj)
+            P.FPDFPageObj_Destroy(remObj)
+          }
+        }
 
         P.FPDFPage_InsertObject(page, newObj)
         P.FPDFPage_GenerateContent(page)
@@ -414,7 +451,16 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
         const h = Math.round(pageH * req.scale)
 
         let hiddenObjs: { obj: any; oldMode: number }[] = []
-        if (req.hideLineId) {
+        if (req.hideObjIndices && req.hideObjIndices.length > 0) {
+          for (const idx of req.hideObjIndices) {
+            const obj = P.FPDFPage_GetObject(page, idx)
+            if (obj) {
+              const oldMode = P.FPDFTextObj_GetTextRenderMode(obj)
+              P.FPDFTextObj_SetTextRenderMode(obj, 3)
+              hiddenObjs.push({ obj, oldMode })
+            }
+          }
+        } else if (req.hideLineId) {
           const model = pageModels.get(req.pageIndex)
           const line = model?.lines.find(l => l.id === req.hideLineId)
           if (line) {

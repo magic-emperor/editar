@@ -19,6 +19,7 @@ import { TextPreviewPanel } from '../common/TextPreviewPanel'
 import { EditableFileName } from '../common/EditableFileName'
 import { SiteFooter } from '../Footer/SiteFooter'
 import { DesignerCredit } from '../common/DesignerCredit'
+import { ThemeToggleButton } from '../common/ThemeToggleButton'
 import styles from './ToolPage.module.css'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -383,6 +384,7 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
         </div>
         <DesignerCredit />
         <div className={styles.headerBadges}>
+          <ThemeToggleButton compact />
           {conv.kind === 'cloud' && (
             <span className={`${styles.serverDot} ${serverStatus === 'ok' ? styles.dotGreen : serverStatus === 'offline' ? styles.dotRed : styles.dotYellow}`} />
           )}

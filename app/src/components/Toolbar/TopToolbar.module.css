@@ -383,3 +383,49 @@
   transition:    background 100ms, border-color 100ms;
 }
 .downloadBtn:hover { background: #f9f9f9; border-color: #bbbbbb; }
+
+:global([data-theme="dark"]) .container {
+  background: var(--paper-card);
+  border-bottom-color: var(--hairline);
+}
+:global([data-theme="dark"]) .headerRow {
+  border-bottom-color: var(--hairline);
+}
+:global([data-theme="dark"]) .logoText,
+:global([data-theme="dark"]) .fileName {
+  color: var(--ink);
+}
+:global([data-theme="dark"]) .pdfBadge {
+  background: var(--paper-sunken);
+  color: var(--ink-secondary);
+}
+:global([data-theme="dark"]) .savedBadge,
+:global([data-theme="dark"]) .helpLink {
+  color: var(--ink-secondary);
+}
+:global([data-theme="dark"]) .helpLink:hover {
+  color: var(--ink);
+}
+:global([data-theme="dark"]) .backBtn,
+:global([data-theme="dark"]) .headerBtn,
+:global([data-theme="dark"]) .downloadBtn {
+  background: var(--paper-sunken);
+  border-color: var(--hairline);
+  color: var(--ink);
+}
+:global([data-theme="dark"]) .backBtn:hover,
+:global([data-theme="dark"]) .headerBtn:hover,
+:global([data-theme="dark"]) .downloadBtn:hover {
+  background: #272422;
+  border-color: var(--ink-faint);
+}
+:global([data-theme="dark"]) .toolBtn {
+  color: var(--ink-secondary);
+}
+:global([data-theme="dark"]) .toolBtn:hover {
+  background: var(--paper-sunken);
+  color: var(--ink);
+}
+:global([data-theme="dark"]) .divider {
+  background: var(--hairline);
+}

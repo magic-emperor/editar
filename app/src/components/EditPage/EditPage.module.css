@@ -702,3 +702,29 @@
   transition: all 140ms ease;
 }
 .undoBtn:hover { border-color: #993d31; color: #993d31; background: #faf2ee; }
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-shrink: 0;
+}
+
+:global([data-theme="dark"]) .logoText {
+  color: var(--ink);
+}
+:global([data-theme="dark"]) .backBtn,
+:global([data-theme="dark"]) .undoBtn,
+:global([data-theme="dark"]) .refreshBtn,
+:global([data-theme="dark"]) .moveBtn {
+  background: var(--paper-sunken);
+  border-color: var(--hairline);
+  color: var(--ink);
+}
+:global([data-theme="dark"]) .backBtn:hover,
+:global([data-theme="dark"]) .undoBtn:hover,
+:global([data-theme="dark"]) .refreshBtn:hover {
+  background: #272422;
+  border-color: var(--accent);
+  color: var(--accent);
+}

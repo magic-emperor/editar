@@ -5,6 +5,7 @@ import { preloadEngine } from '../../lib/pdfEngine'
 import { PasswordModal } from '../DropZone/PasswordModal'
 import { SiteFooter } from '../Footer/SiteFooter'
 import { DesignerCredit } from '../common/DesignerCredit'
+import { ThemeToggleButton } from '../common/ThemeToggleButton'
 import styles from './ViewerPage.module.css'
 
 type Mode = 'view' | 'annotate'
@@ -82,7 +83,10 @@ export function ViewerPage({ mode, onBack }: { mode: Mode; onBack: () => void })
           </div>
         </div>
         <DesignerCredit />
-        <span className={styles.badge}>LOCAL</span>
+        <div className={styles.headerActions}>
+          <ThemeToggleButton compact />
+          <span className={styles.badge}>LOCAL</span>
+        </div>
       </header>
 
       <div className={styles.body}>

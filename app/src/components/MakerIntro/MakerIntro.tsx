@@ -1,7 +1,10 @@
 import { useState, useEffect, useRef } from 'react'
+import { useEmblemVariant } from '../../lib/theme'
+import { EmblemAnimation } from '../common/EmblemAnimation'
 import styles from './MakerIntro.module.css'
 
 export function MakerIntro({ onComplete }: { onComplete: () => void }) {
+  const [variant] = useEmblemVariant()
   const [percent, setPercent] = useState(0)
   const [exiting, setExiting] = useState(false)
   const rafRef = useRef<number | null>(null)
@@ -58,15 +61,8 @@ export function MakerIntro({ onComplete }: { onComplete: () => void }) {
 
       <section className={styles.section}>
         <p className={styles.eyebrow}>THE MAKER BEHIND EDITAR</p>
-        <div className={styles.portrait}>
-          <img
-            src="/maker.jpg"
-            alt="Faizan Khan"
-            onError={(e) => {
-              ;(e.currentTarget as HTMLImageElement).src =
-                'https://avatars.githubusercontent.com/u/127963731?v=4'
-            }}
-          />
+        <div className={styles.emblemSlot}>
+          <EmblemAnimation variant={variant} theme="dark" size={118} />
         </div>
         <h1 className={styles.title}>
           Faizan <em>Khan.</em>

@@ -209,3 +209,18 @@
   clip:       rect(0 0 0 0);
   white-space: nowrap;
 }
+
+:global([data-theme="dark"]) .root,
+:global([data-theme="dark"]) .scroll {
+  background: #0d0c0b;
+  scrollbar-color: #3a3632 transparent;
+}
+:global([data-theme="dark"]) .infoBar {
+  background: var(--paper-card);
+  border-bottom-color: var(--hairline);
+  color: var(--ink-secondary);
+}
+:global([data-theme="dark"]) .pageCountInfo,
+:global([data-theme="dark"]) .infoHint {
+  color: var(--ink-secondary);
+}

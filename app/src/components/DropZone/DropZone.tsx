@@ -1,10 +1,13 @@
 import { useRef, useState, useCallback, useEffect, useMemo, type ReactElement, type DragEvent, type ChangeEvent } from 'react'
 import { PDFDocument } from 'pdf-lib'
 import { useFileStore } from '../../lib/fileStore'
+import { useEmblemVariant, useTheme, type Theme } from '../../lib/theme'
 import { preloadEngine } from '../../lib/pdfEngine'
 import { PasswordModal } from './PasswordModal'
 import { SiteFooter } from '../Footer/SiteFooter'
 import { DesignerCredit } from '../common/DesignerCredit'
+import { EmblemAnimation } from '../common/EmblemAnimation'
+import { ThemeToggleButton } from '../common/ThemeToggleButton'
 import styles from './DropZone.module.css'
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -85,9 +88,6 @@ function IconLock() {
 }
 function IconShield() {
   return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-}
-function IconUploadDoc() {
-  return <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>
 }
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
@@ -193,14 +193,14 @@ const CATEGORY_GROUPS: CategoryGroup[] = [
   },
 ]
 
-type Theme = 'warm' | 'dark'
-
 export function DropZone({ onOpenTool }: {
   onOpenTool:    (toolId: string) => void
   theme?:        Theme
   onToggleTheme?: () => void
 }) {
   const { openFile } = useFileStore()
+  const [theme] = useTheme()
+  const [emblemVariant, setEmblemVariant] = useEmblemVariant()
   const inputRef = useRef<HTMLInputElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [over,  setOver]  = useState(false)
@@ -363,6 +363,7 @@ export function DropZone({ onOpenTool }: {
           <button className={styles.navEditorBtn} onClick={() => inputRef.current?.click()}>
             PDF editor
           </button>
+          <ThemeToggleButton compact />
           <div className={styles.privacyPill} title="All processing happens on your device">
             <span>Privacy first</span>
             <IconShield />
@@ -404,8 +405,24 @@ export function DropZone({ onOpenTool }: {
 
         <div className={styles.heroRight}>
           <div className={styles.dropCard}>
-            <div className={styles.uploadIconWrap}>
-              <IconUploadDoc />
+            <div className={styles.emblemStage} onClick={e => e.stopPropagation()}>
+              <div className={styles.emblemToggle} role="group" aria-label="Switch hero animation">
+                <button
+                  type="button"
+                  className={`${styles.emblemToggleBtn} ${emblemVariant === 'orbital' ? styles.emblemToggleActive : ''}`}
+                  onClick={() => setEmblemVariant('orbital')}
+                >
+                  Orbital
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.emblemToggleBtn} ${emblemVariant === 'folio' ? styles.emblemToggleActive : ''}`}
+                  onClick={() => setEmblemVariant('folio')}
+                >
+                  Swiss Folio
+                </button>
+              </div>
+              <EmblemAnimation variant={emblemVariant} theme={theme} size={116} />
             </div>
 
             <h3 className={styles.dropTitle}>Start with a document</h3>
