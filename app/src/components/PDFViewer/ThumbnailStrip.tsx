@@ -8,13 +8,21 @@ import styles from './ThumbnailStrip.module.css'
 interface ThumbnailProps {
   docId:       string
   pageIndex:   number
+  totalPages:  number
   pageSize:    PageSize
   active:      boolean
   marker:      'remove' | 'extract' | undefined
   onClick:     () => void
+  onRotate?:   (index: number) => void
+  onDuplicate?:(index: number) => void
+  onDelete?:   (index: number) => void
+  onMove?:     (from: number, to: number) => void
 }
 
-function Thumbnail({ docId, pageIndex, pageSize, active, marker, onClick }: ThumbnailProps) {
+function Thumbnail({
+  docId, pageIndex, totalPages, pageSize, active, marker, onClick,
+  onRotate, onDuplicate, onDelete, onMove,
+}: ThumbnailProps) {
   const canvasRef    = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLButtonElement>(null)
   const rendered     = useRef(false)
@@ -60,25 +68,49 @@ function Thumbnail({ docId, pageIndex, pageSize, active, marker, onClick }: Thum
     marker === 'extract' ? styles.markedExtract : '',
   ].filter(Boolean).join(' ')
 
+  const hasPageActions = Boolean(onRotate || onDuplicate || onDelete || onMove)
+
   return (
-    <button
-      ref={containerRef}
-      className={itemClass}
-      onClick={onClick}
-      aria-label={`Go to page ${pageIndex + 1}`}
-      aria-current={active ? 'page' : undefined}
-    >
-      <div className={styles.canvasWrapper} style={{ height: thumbH }}>
-        <canvas ref={canvasRef} className={styles.canvas} aria-hidden />
-        {marker && (
-          <span className={marker === 'remove' ? styles.badgeRemove : styles.badgeExtract}
-                aria-hidden>
-            {marker === 'remove' ? '✕' : '✓'}
-          </span>
-        )}
-      </div>
-      <span className={styles.label}>{pageIndex + 1}</span>
-    </button>
+    <div className={styles.thumbRow}>
+      <button
+        ref={containerRef}
+        className={itemClass}
+        onClick={onClick}
+        aria-label={`Go to page ${pageIndex + 1}`}
+        aria-current={active ? 'page' : undefined}
+      >
+        <div className={styles.canvasWrapper} style={{ height: thumbH }}>
+          <canvas ref={canvasRef} className={styles.canvas} aria-hidden />
+          {marker && (
+            <span className={marker === 'remove' ? styles.badgeRemove : styles.badgeExtract}
+                  aria-hidden>
+              {marker === 'remove' ? '✕' : '✓'}
+            </span>
+          )}
+        </div>
+        <span className={styles.label}>{pageIndex + 1}</span>
+      </button>
+
+      {hasPageActions && (
+        <div className={styles.thumbActions} onClick={e => e.stopPropagation()}>
+          {onRotate && (
+            <button type="button" className={styles.actBtn} onClick={() => onRotate(pageIndex)} title="Rotate page 90°">↻</button>
+          )}
+          {onDuplicate && (
+            <button type="button" className={styles.actBtn} onClick={() => onDuplicate(pageIndex)} title="Duplicate page">+</button>
+          )}
+          {onMove && pageIndex > 0 && (
+            <button type="button" className={styles.actBtn} onClick={() => onMove(pageIndex, pageIndex - 1)} title="Move page up">↑</button>
+          )}
+          {onMove && pageIndex < totalPages - 1 && (
+            <button type="button" className={styles.actBtn} onClick={() => onMove(pageIndex, pageIndex + 1)} title="Move page down">↓</button>
+          )}
+          {onDelete && totalPages > 1 && (
+            <button type="button" className={`${styles.actBtn} ${styles.actDel}`} onClick={() => onDelete(pageIndex)} title="Delete page">×</button>
+          )}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -89,9 +121,16 @@ interface StripProps {
   onPageClick:   (index: number) => void
   affectedPages: AffectedPages | null
   onRefresh?:    () => void
+  onRotatePage?:    (index: number) => void
+  onDuplicatePage?: (index: number) => void
+  onDeletePage?:    (index: number) => void
+  onMovePage?:      (from: number, to: number) => void
 }
 
-export function ThumbnailStrip({ docId, pageSizes, currentPage, onPageClick, affectedPages, onRefresh }: StripProps) {
+export function ThumbnailStrip({
+  docId, pageSizes, currentPage, onPageClick, affectedPages, onRefresh,
+  onRotatePage, onDuplicatePage, onDeletePage, onMovePage,
+}: StripProps) {
   const [refreshKey, setRefreshKey] = useState(0)
 
   const handleRefresh = () => {
@@ -112,10 +151,15 @@ export function ThumbnailStrip({ docId, pageSizes, currentPage, onPageClick, aff
             key={`${docId}-v${refreshKey}-p${i}`}
             docId={docId}
             pageIndex={i}
+            totalPages={pageSizes.length}
             pageSize={size}
             active={i === currentPage}
             marker={isAffected ? affectedPages!.marker : undefined}
             onClick={() => onPageClick(i)}
+            onRotate={onRotatePage}
+            onDuplicate={onDuplicatePage}
+            onDelete={onDeletePage}
+            onMove={onMovePage}
           />
         )
       })}

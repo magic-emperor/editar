@@ -90,6 +90,7 @@ export async function extractNativeText(
     const tx = raw.transform as number[]
     const x  = tx[4]
     const yBaseline = tx[5]
+    const isRotated = Math.abs(tx[1]) > 0.05 || Math.abs(tx[2]) > 0.05
     const h  = raw.height || Math.hypot(tx[1], tx[3])  // run height ≈ font size
     const w  = raw.width
     // Flip to top-left origin: top of glyph ≈ baseline − ascent ≈ (H − yBaseline) − h
@@ -97,7 +98,7 @@ export async function extractNativeText(
     // True baseline in top-origin points (true-edit A3) — exact, not the 0.8*size guess.
     const baseline = pageHeight - yBaseline
 
-    items.push({ str, x, y, w, h, baseline, fontName: raw.fontName, source: 'native' })
+    items.push({ str, x, y, w, h, baseline, fontName: raw.fontName, source: 'native', ...(isRotated ? { rotated: true } : {}) })
   }
 
   // Inspect operator list once to detect raster images (for hybrid image+text OCR) and warm fonts.

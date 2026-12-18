@@ -1,0 +1,80 @@
+.wrap {
+  min-height: 60vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  background: var(--paper, #f6f4ef);
+}
+
+.card {
+  max-width: 440px;
+  width: 100%;
+  background: var(--paper-card, #ffffff);
+  border: 1px solid var(--hairline, #e2ddd4);
+  border-radius: 14px;
+  padding: 1.75rem;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.08);
+  text-align: left;
+}
+
+.badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.14);
+  padding: 3px 9px;
+  border-radius: 999px;
+  margin-bottom: 10px;
+}
+
+.title {
+  margin: 0 0 8px;
+  font-size: 1.2rem;
+  font-weight: 650;
+  color: var(--ink, #1f1d1a);
+}
+
+.msg {
+  margin: 0 0 18px;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--ink-muted, #625d55);
+  word-break: break-word;
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.primaryBtn,
+.secondaryBtn {
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.primaryBtn {
+  background: var(--accent, #b5452d);
+  color: #ffffff;
+}
+.primaryBtn:hover {
+  filter: brightness(1.06);
+}
+
+.secondaryBtn {
+  background: transparent;
+  color: var(--ink, #1f1d1a);
+  border-color: var(--hairline, #d6d0c6);
+}
+.secondaryBtn:hover {
+  background: rgba(0, 0, 0, 0.04);
+}

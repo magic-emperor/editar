@@ -125,19 +125,46 @@
   display: block;
 }
 
+.pageStage {
+  position: relative;
+  margin: 0 auto;
+  border-radius: 6px;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.12);
+  background: #ffffff;
+  transition: width 120ms ease, height 120ms ease, transform 150ms ease;
+}
+
+.searchInput {
+  height: 28px;
+  width: 155px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline, #d6d3d1);
+  border-radius: 6px;
+  background: var(--paper-bg, #f8f7f4);
+  color: var(--ink, #1c1917);
+  font-size: 0.76rem;
+  font-family: var(--font-ui, inherit);
+}
+.searchInput:focus {
+  outline: 2px solid rgba(153, 61, 49, 0.25);
+  border-color: #993d31;
+  background: #ffffff;
+}
+
+.searchCount {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--ink-secondary, #57534e);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .pdfPageImg {
   display: block;
   margin: 0 auto;
   border-radius: 6px;
-  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.12);
-  cursor: zoom-in;
   background: #ffffff;
   object-fit: contain;
-  transition: width 120ms ease, height 120ms ease, transform 150ms ease, box-shadow 140ms ease;
-}
-
-.pdfPageImg:hover {
-  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.16);
 }
 
 .pagination {

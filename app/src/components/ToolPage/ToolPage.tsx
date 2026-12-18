@@ -12,6 +12,8 @@ import {
 import { setOcrLanguage, getOcrLanguage } from '../../lib/ocr'
 import { OCR_LANGUAGES } from '../../lib/constants'
 import { clearTextLayerCache } from '../../lib/textLayer'
+import { useFileStore } from '../../lib/fileStore'
+import { useLeaveGuard } from '../../lib/useLeaveGuard'
 import { dl, fmtSize, previewKind } from '../../lib/resultPreview'
 import { PdfResultPreview } from '../common/PdfResultPreview'
 import { ImagePreviewPanel } from '../common/ImagePreviewPanel'
@@ -67,6 +69,7 @@ type ServerStatus = 'checking' | 'ok' | 'offline'
 
 export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => void }) {
   const conv = CONVERTERS.find(c => c.id === toolId) ?? null
+  const { openFile } = useFileStore()
 
   // ── PDF state (for source: 'pdf' converters) ──
   const [pdfInfo,      setPdfInfo]      = useState<PdfInfo | null>(null)
@@ -311,6 +314,10 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
       setLogs(prev => [...prev, `[${ts()}] ✓ Done — ${res.files.length} file(s) ready.`])
       setResult(res)
       setLastRunSig(currentSig)
+      setShowInputPdfPreview(false)
+      if (res.files.length > 0 && previewKind(res.files[0].mime) !== 'none') {
+        setPreviewIndex(0)
+      }
     } catch (e) {
       const msg = String(e).replace(/^Error:\s*/, '')
       setLogs(prev => [...prev, `[${ts()}] ✗ ${msg}`])
@@ -338,6 +345,7 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
   const cloudOk  = conv?.kind !== 'cloud' || serverStatus === 'ok'
   const alreadyDone = !!result && lastRunSig === currentSig
   const canRun   = !running && !alreadyDone && hasInput && cloudOk && !!conv?.run
+  const { requestLeave, leaveModal } = useLeaveGuard(hasInput || result !== null, onBack)
 
   // ── Options flags ─────────────────────────────────────────────────────────
 
@@ -366,13 +374,13 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
       {/* ── Header ── */}
       <header className={styles.header}>
         <div className={styles.headerLeft}>
-          <button className={styles.backBtn} onClick={onBack} aria-label="Back to tools">
+          <button className={styles.backBtn} onClick={requestLeave} aria-label="Back to tools">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M19 12H5M12 19l-7-7 7-7"/>
             </svg>
             <span>Back</span>
           </button>
-          <div className={styles.logoBadge} onClick={onBack} style={{ cursor: 'pointer' }} title="Return to home screen">
+          <div className={styles.logoBadge} onClick={requestLeave} style={{ cursor: 'pointer' }} title="Return to home screen">
             <img src="/EDITAR.png" alt="EDITAR" className={styles.logoImg} />
             <span className={styles.logoText}>EDITAR</span>
           </div>
@@ -633,15 +641,34 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
             return (
               <div className={styles.previewPanel}>
                 <div className={styles.previewHeader}>
-                  <span className={styles.previewTitle}>Preview: <strong>{pName}</strong></span>
-                  <button
-                    type="button"
-                    className={styles.previewCloseBtn}
-                    onClick={() => setPreviewIndex(null)}
-                    aria-label="Close preview"
-                  >
-                    ✕ Close preview
-                  </button>
+                  <span className={styles.previewTitle}>
+                    <span style={{ color: '#15803d', fontWeight: 700, marginRight: 6 }}>✓ Output Preview:</span>
+                    <strong>{pName}</strong>
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {pKind === 'pdf' && (
+                      <button
+                        type="button"
+                        className={styles.previewCloseBtn}
+                        onClick={async () => {
+                          const f = new File([pf.bytes.slice().buffer], pName, { type: 'application/pdf' })
+                          await openFile(f)
+                          onBack()
+                        }}
+                        title="Open this converted PDF in the full interactive PDF Editor"
+                      >
+                        Edit PDF →
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={styles.previewCloseBtn}
+                      onClick={() => setPreviewIndex(null)}
+                      aria-label="Close preview"
+                    >
+                      ✕ Close preview
+                    </button>
+                  </div>
                 </div>
                 {pKind === 'text' && (
                   <TextPreviewPanel text={new TextDecoder().decode(pf.bytes)} />
@@ -892,6 +919,7 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
         </section>
       </div>
       <SiteFooter />
+      {leaveModal}
     </div>
   )
 }

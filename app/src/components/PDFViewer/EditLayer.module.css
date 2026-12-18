@@ -9,6 +9,7 @@
   user-select: none;
 }
 .layer.text     { cursor: text; }
+.layer.drag     { cursor: default; }
 .layer.whiteout { cursor: crosshair; }
 .layer.select   { cursor: default; }
 
@@ -16,11 +17,34 @@
 .hitSpan {
   position:        absolute;
   white-space:     pre;
+  overflow:        hidden;
   transform-origin: 0 0;
   color:           transparent;
   cursor:          text;
   font-family:     sans-serif;
   line-height:     1;
+}
+.layer.drag .hitSpan {
+  cursor: grab;
+}
+.layer.drag .hitSpan:hover {
+  background: rgba(37, 99, 235, 0.14);
+  outline: 1.5px dashed #2563eb;
+  outline-offset: 2px;
+}
+.dragGhost {
+  position:       absolute;
+  z-index:        25;
+  white-space:    pre;
+  line-height:    1;
+  padding:        0 2px;
+  outline:        1.5px solid #2563eb;
+  outline-offset: 2px;
+  border-radius:  2px;
+  background:     rgba(239, 246, 255, 0.85);
+  cursor:         grabbing;
+  pointer-events: none;
+  box-shadow:     0 4px 12px rgba(37, 99, 235, 0.22);
 }
 /* Sejda-style blue selection tint on hover */
 .hitSpan:hover { background: rgba(26, 115, 232, 0.12); outline: 1px solid rgba(26,115,232,0.45); outline-offset: 1px; border-radius: 2px; }
@@ -113,6 +137,19 @@
 }
 .editBoxTransparent {
   background: transparent;
+}
+.editBoxDrag {
+  outline: 1.5px dashed #2563eb !important;
+  background: rgba(239, 246, 255, 0.28) !important;
+  cursor: grab !important;
+}
+.editBoxDrag textarea {
+  cursor: grab !important;
+  user-select: none !important;
+}
+.editBoxDrag:active,
+.editBoxDrag:active textarea {
+  cursor: grabbing !important;
 }
 .input {
   position:    relative;
@@ -277,4 +314,24 @@
   background: rgba(96, 165, 250, 0.25);
   color: #bfdbfe;
   font-size: 10px;
+}
+
+.snapGuideV {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed #2563eb;
+  pointer-events: none;
+  z-index: 40;
+}
+
+.snapGuideH {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1px dashed #2563eb;
+  pointer-events: none;
+  z-index: 40;
 }

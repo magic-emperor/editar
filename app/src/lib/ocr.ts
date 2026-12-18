@@ -19,6 +19,18 @@ const CDN_LANG_PATH = 'https://tessdata.projectnaptha.com/4.0.0_fast/'
 let currentLang = localStorage.getItem('ocrLanguage') ?? 'eng'
 let workerPromise: Promise<TWorker> | null = null
 
+const OCR_INIT_TIMEOUT_MS = 25000
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms)
+    promise.then(
+      val => { clearTimeout(timer); resolve(val) },
+      err => { clearTimeout(timer); reject(err) },
+    )
+  })
+}
+
 function langPath(lang: string): string {
   return lang === 'eng' ? SELF_HOSTED_LANG_PATH : CDN_LANG_PATH
 }
@@ -26,18 +38,26 @@ function langPath(lang: string): string {
 async function getWorker(): Promise<TWorker> {
   if (workerPromise) return workerPromise
   const lang = currentLang
-  workerPromise = (async () => {
-    const w = await createWorker(lang, OEM.LSTM_ONLY, {
-      workerPath: '/tesseract/worker.min.js',
-      corePath:   '/tesseract/core',
-      langPath:   langPath(lang),
-    })
-    // PSM 11 (sparse text): keeps word boxes without imposing a reading order —
-    // Phase 0 proved geometric layout beats tesseract's column linearization.
-    await w.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT })
-    return w
-  })()
-  return workerPromise
+  const p = withTimeout(
+    (async () => {
+      const w = await createWorker(lang, OEM.LSTM_ONLY, {
+        workerPath: '/tesseract/worker.min.js',
+        corePath:   '/tesseract/core',
+        langPath:   langPath(lang),
+      })
+      // PSM 11 (sparse text): keeps word boxes without imposing a reading order —
+      // Phase 0 proved geometric layout beats tesseract's column linearization.
+      await w.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT })
+      return w
+    })(),
+    OCR_INIT_TIMEOUT_MS,
+    `OCR initialization timed out for "${lang}". Check your connection or switch back to English (offline built-in).`,
+  ).catch(err => {
+    if (workerPromise === p) workerPromise = null
+    throw err
+  })
+  workerPromise = p
+  return p
 }
 
 /** Switch OCR language. Terminates the current worker; next OCR call creates a new one. */
@@ -45,11 +65,16 @@ export async function setOcrLanguage(lang: string): Promise<void> {
   if (lang === currentLang) return
   currentLang = lang
   localStorage.setItem('ocrLanguage', lang)
-  // Terminate existing worker so next getWorker() creates one with the new language
+  // Terminate existing workers so next getWorker/getDocWorker creates one with the new language
   if (workerPromise) {
     const w = await workerPromise.catch(() => null)
     if (w) await w.terminate().catch(() => {})
     workerPromise = null
+  }
+  if (docWorkerPromise) {
+    const dw = await docWorkerPromise.catch(() => null)
+    if (dw) await dw.terminate().catch(() => {})
+    docWorkerPromise = null
   }
 }
 
@@ -64,18 +89,26 @@ let docWorkerPromise: Promise<TWorker> | null = null
 async function getDocWorker(): Promise<TWorker> {
   if (docWorkerPromise) return docWorkerPromise
   const lang = currentLang
-  docWorkerPromise = (async () => {
-    const w = await createWorker(lang, OEM.LSTM_ONLY, {
-      workerPath: '/tesseract/worker.min.js',
-      corePath:   '/tesseract/core',
-      langPath:   langPath(lang),
-    })
-    // PSM.AUTO (3): page segmentation without OSD (no osd.traineddata needed) —
-    // produces a block→paragraph→line tree we use to rebuild flowing paragraphs.
-    await w.setParameters({ tessedit_pageseg_mode: PSM.AUTO })
-    return w
-  })()
-  return docWorkerPromise
+  const p = withTimeout(
+    (async () => {
+      const w = await createWorker(lang, OEM.LSTM_ONLY, {
+        workerPath: '/tesseract/worker.min.js',
+        corePath:   '/tesseract/core',
+        langPath:   langPath(lang),
+      })
+      // PSM.AUTO (3): page segmentation without OSD (no osd.traineddata needed) —
+      // produces a block→paragraph→line tree we use to rebuild flowing paragraphs.
+      await w.setParameters({ tessedit_pageseg_mode: PSM.AUTO })
+      return w
+    })(),
+    OCR_INIT_TIMEOUT_MS,
+    `OCR initialization timed out for "${lang}". Check your connection or switch back to English (offline built-in).`,
+  ).catch(err => {
+    if (docWorkerPromise === p) docWorkerPromise = null
+    throw err
+  })
+  docWorkerPromise = p
+  return p
 }
 
 const MIN_OCR_WIDTH = 1600

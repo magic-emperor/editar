@@ -6,7 +6,7 @@ import {
   useRef,
   type ReactNode,
 } from 'react'
-import type { EditOp } from './types'
+import type { EditOp, EditStyle } from './types'
 
 // ─── Pending-edit store ─────────────────────────────────────────────────────────
 //
@@ -15,7 +15,7 @@ import type { EditOp } from './types'
 // document in one batched op only on "Apply" (see PDFViewer). Reset whenever the
 // open document changes (new file, or post-apply reopen ⇒ new docId).
 
-export type EditTool = 'select' | 'text' | 'whiteout'
+export type EditTool = 'select' | 'text' | 'drag' | 'whiteout'
 
 interface EditStoreCtx {
   editMode: boolean
@@ -52,6 +52,8 @@ interface EditStoreCtx {
   setHighlightOcr: (b: boolean) => void
   applied: boolean
   setApplied: (b: boolean) => void
+  copiedStyle: EditStyle | null
+  setCopiedStyle: (s: EditStyle | null) => void
 }
 
 const Ctx = createContext<EditStoreCtx | null>(null)
@@ -70,6 +72,7 @@ export function EditStoreProvider({ children }: { children: ReactNode }) {
   const [editingEngineRunIndices, setEditingEngineRunIndices] = useState<number[] | null>(null)
   const [highlightOcr, setHighlightOcr] = useState(true)
   const [applied, setApplied] = useState(false)
+  const [copiedStyle, setCopiedStyle] = useState<EditStyle | null>(null)
   const redo = useRef<EditOp[]>([])
   const commitHandlerRef = useRef<(() => Promise<void>) | null>(null)
 
@@ -152,6 +155,7 @@ export function EditStoreProvider({ children }: { children: ReactNode }) {
       getEdits,
       highlightOcr, setHighlightOcr,
       applied, setApplied,
+      copiedStyle, setCopiedStyle,
     }}>
       {children}
     </Ctx.Provider>

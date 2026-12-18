@@ -20,13 +20,18 @@ export interface TopToolbarProps {
   onUploadInvoice?: () => void
   onEnterEdit:    () => void
   onOpenConvert?: () => void
+  onOpenOpTool?:  (opId: string) => void
+  onSign?:        () => void
+  onInsertImage?: () => void
+  onSelectShape?: (shape: 'rect' | 'circle' | 'line' | 'arrow') => void
+  onHelp?:        () => void
   onBack?:        () => void
 }
 
 export function TopToolbar({
   fileName, tool, editMode, canUndo, canRedo,
   onTool, onUndo, onRedo, onDownload, onUploadInvoice, onEnterEdit,
-  onBack,
+  onOpenOpTool, onSign, onInsertImage, onSelectShape, onHelp, onBack,
 }: TopToolbarProps) {
   const { activeTool, setActiveTool } = useAnnotationStore()
   const { triggerWave } = useEditStore()
@@ -113,17 +118,41 @@ export function TopToolbar({
             {allToolsOpen && (
               <div className={`${styles.menuDropdown} ${styles.allToolsMenu}`}>
                 <div className={styles.menuHeader}>PDF OPERATIONS</div>
-                <div className={styles.menuItem}> Merge PDF (coming soon)</div>
-                <div className={styles.menuItem}> Split PDF (coming soon)</div>
-                <div className={styles.menuItem}> Compress PDF (coming soon)</div>
-                <div className={styles.menuItem}> Rotate PDF (coming soon)</div>
-                <div className={styles.menuItem}> Extract Pages (coming soon)</div>
-                <div className={styles.menuItem}> Watermark (coming soon)</div>
+                {[
+                  { id: 'merge', label: 'Merge PDF' },
+                  { id: 'split', label: 'Split PDF' },
+                  { id: 'compress', label: 'Compress PDF' },
+                  { id: 'rotate', label: 'Rotate PDF' },
+                  { id: 'extract', label: 'Extract Pages' },
+                  { id: 'watermark', label: 'Watermark' },
+                  { id: 'pageNumbers', label: 'Page Numbers' },
+                  { id: 'bates', label: 'Bates & Headers' },
+                  { id: 'crop', label: 'Crop Pages' },
+                  { id: 'flatten', label: 'Flatten PDF' },
+                  { id: 'unlock', label: 'Unlock PDF' },
+                ].map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={styles.menuItem}
+                    onClick={() => { setAllToolsOpen(false); onOpenOpTool?.(item.id) }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
               </div>
             )}
           </div>
           <ThemeToggleButton compact />
-          <span className={styles.helpLink}>Help</span>
+          <button
+            type="button"
+            className={styles.helpLink}
+            onClick={onHelp}
+            style={{ background: 'transparent', border: 'none', padding: 0 }}
+            title="Help & Keyboard Shortcuts (?)"
+          >
+            Help
+          </button>
           {/* <div className={styles.avatar} title="User">FZ</div> */}
         </div>
       </div>
@@ -166,6 +195,20 @@ export function TopToolbar({
               <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
             </svg>
             <span className={styles.toolLabel}>Add text</span>
+          </button>
+
+          {/* Drag / Move field */}
+          <button
+            className={`${styles.toolBtn} ${editMode && tool === 'drag' && !isAnnotating ? styles.toolActive : ''}`}
+            onClick={() => { onEnterEdit(); onTool('drag'); setActiveTool(null) }}
+            title="Drag — hover any field and drag it to move without editing text"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/>
+              <polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/>
+              <line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/>
+            </svg>
+            <span className={styles.toolLabel}>Drag</span>
           </button>
 
           {/* Whiteout */}
@@ -240,11 +283,56 @@ export function TopToolbar({
                 <button className={styles.menuItem} onClick={() => { onEnterEdit(); onTool('whiteout'); setShapesOpen(false) }}>
                   ▭ Rectangle (Whiteout)
                 </button>
-                <div className={styles.menuDivider}/>
-                {/* <span className={styles.menuHint}>Circle, Line, Arrow — coming soon</span> */}
+                {onSelectShape && (
+                  <>
+                    <div className={styles.menuDivider}/>
+                    <button className={styles.menuItem} onClick={() => { setActiveTool(null); onSelectShape('rect'); setShapesOpen(false) }}>
+                      □ Outline Rectangle
+                    </button>
+                    <button className={styles.menuItem} onClick={() => { setActiveTool(null); onSelectShape('circle'); setShapesOpen(false) }}>
+                      ○ Circle / Ellipse
+                    </button>
+                    <button className={styles.menuItem} onClick={() => { setActiveTool(null); onSelectShape('line'); setShapesOpen(false) }}>
+                      ╱ Line
+                    </button>
+                    <button className={styles.menuItem} onClick={() => { setActiveTool(null); onSelectShape('arrow'); setShapesOpen(false) }}>
+                      ↗ Arrow
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
+
+          {/* Sign (Draw / Type / Upload signature) */}
+          {onSign && (
+            <button
+              className={styles.toolBtn}
+              onClick={() => { setActiveTool(null); onSign() }}
+              title="Sign — draw, type, or upload a signature"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M2 19c2-4 4-6 6-4s2 4 4 2 4-7 6-9c1-1 2 0 1 2l-4 7c1 1 3 1 5-1"/>
+              </svg>
+              <span className={styles.toolLabel}>Sign</span>
+            </button>
+          )}
+
+          {/* Insert Image / Logo */}
+          {onInsertImage && (
+            <button
+              className={styles.toolBtn}
+              onClick={() => { setActiveTool(null); onInsertImage() }}
+              title="Insert image or logo onto a page"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2"/>
+                <circle cx="8.5" cy="8.5" r="1.5"/>
+                <polyline points="21 15 16 10 5 21"/>
+              </svg>
+              <span className={styles.toolLabel}>Image</span>
+            </button>
+          )}
 
           <div className={styles.divider}/>
 

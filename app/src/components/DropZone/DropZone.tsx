@@ -3,6 +3,7 @@ import { PDFDocument } from 'pdf-lib'
 import { useFileStore } from '../../lib/fileStore'
 import { useEmblemVariant, useTheme, type Theme } from '../../lib/theme'
 import { preloadEngine } from '../../lib/pdfEngine'
+import { loadDraft, clearDraft, type DraftSnapshot } from '../../lib/draftStore'
 import { PasswordModal } from './PasswordModal'
 import { SiteFooter } from '../Footer/SiteFooter'
 import { DesignerCredit } from '../common/DesignerCredit'
@@ -125,6 +126,10 @@ const CATEGORY_GROUPS: CategoryGroup[] = [
         desc: 'Reduce file size while preserving high visual quality.' },
       { id: 'pdf2txt', label: 'PDF to Text', Icon: IconText, badge: 'LOCAL', action: 'Convert',
         desc: 'Extract clean selectable text, including OCR fallback for scans.' },
+      { id: 'pdf2searchable', label: 'Make PDF Searchable', Icon: IconSparkle, badge: 'LOCAL', action: 'OCR',
+        desc: 'Add an invisible selectable text layer under scanned PDFs.' },
+      { id: 'compare', label: 'Compare PDFs', Icon: IconSwap, badge: 'LOCAL', action: 'Compare',
+        desc: 'Compare two PDF revisions visually and inspect text changes.' },
     ],
   },
   {
@@ -153,10 +158,10 @@ const CATEGORY_GROUPS: CategoryGroup[] = [
     tools: [
       { id: 'op:split', label: 'Split PDF', Icon: IconScissors, badge: 'LOCAL', action: 'Edit',
         desc: 'Separate one PDF into smaller files.' },
-      { id: 'op:extract', label: 'Extract Pages', Icon: IconExtract, badge: 'LOCAL', action: 'Edit',
-        desc: 'Keep just the pages you need.' },
-      { id: 'op:remove', label: 'Remove Pages', Icon: IconRemove, badge: 'LOCAL', action: 'Edit',
-        desc: 'Leave unnecessary pages behind.' },
+      { id: 'op:extract', label: 'Extract Pages', Icon: IconExtract, badge: 'LOCAL', action: 'Keep',
+        desc: 'Keep ONLY the pages you select and drop all others.' },
+      { id: 'op:remove', label: 'Remove Pages', Icon: IconRemove, badge: 'LOCAL', action: 'Delete',
+        desc: 'Delete specific pages you list and keep the rest.' },
       { id: 'op:reorder', label: 'Reorder Pages', Icon: IconReorder, badge: 'LOCAL', action: 'Edit',
         desc: 'Put every page in the right place.' },
       { id: 'op:rotate', label: 'Rotate Pages', Icon: IconRotate, badge: 'LOCAL', action: 'Edit',
@@ -165,6 +170,14 @@ const CATEGORY_GROUPS: CategoryGroup[] = [
         desc: 'Add a draft label or a personal stamp.' },
       { id: 'op:pageNumbers', label: 'Page Numbers', Icon: IconPageNum, badge: 'LOCAL', action: 'Edit',
         desc: 'Make long documents easier to navigate.' },
+      { id: 'op:bates', label: 'Bates & Headers', Icon: IconHash, badge: 'LOCAL', action: 'Stamp',
+        desc: 'Add sequential Bates numbers, headers, and footers.' },
+      { id: 'op:crop', label: 'Crop Pages', Icon: IconScissors, badge: 'LOCAL', action: 'Crop',
+        desc: 'Trim outer page margins cleanly.' },
+      { id: 'op:flatten', label: 'Flatten PDF', Icon: IconStack, badge: 'LOCAL', action: 'Flatten',
+        desc: 'Lock interactive form fields permanently into static pages.' },
+      { id: 'op:unlock', label: 'Unlock PDF', Icon: IconLock, badge: 'LOCAL', action: 'Unlock',
+        desc: 'Remove password protection locally and save an open copy.' },
     ],
   },
   {
@@ -209,6 +222,15 @@ export function DropZone({ onOpenTool }: {
   const [pendingEncrypted, setPendingEncrypted] = useState<{ file: File; bytes: Uint8Array } | null>(null)
   const [activeTab, setActiveTab] = useState<string>('all')
   const [searchQuery, setSearchQuery] = useState('')
+  const [recoverableDraft, setRecoverableDraft] = useState<DraftSnapshot | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    loadDraft().then(d => {
+      if (!cancelled && d) setRecoverableDraft(d)
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [])
 
   const handleFile = useCallback(async (file: File) => {
     setError(null)
@@ -448,6 +470,41 @@ export function DropZone({ onOpenTool }: {
 
       {error && (
         <div className={styles.errorBanner} role="alert">{error}</div>
+      )}
+
+      {recoverableDraft && (
+        <div style={{
+          maxWidth: 780, margin: '0 auto 1.25rem', padding: '10px 14px', borderRadius: 10,
+          border: '1px solid var(--hairline)', background: 'var(--paper-card)',
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
+        }}>
+          <span style={{ fontSize: 13 }}>
+            Unsaved session found: <strong>{recoverableDraft.name}</strong>
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className={styles.ctaBtn}
+              style={{ padding: '6px 12px', fontSize: 12 }}
+              onClick={async () => {
+                const copy = recoverableDraft.bytes.slice()
+                const f = new File([copy.buffer], recoverableDraft.name, { type: 'application/pdf' })
+                setRecoverableDraft(null)
+                await openFile(f)
+              }}
+            >
+              Restore draft
+            </button>
+            <button
+              type="button"
+              className={styles.navLink}
+              style={{ fontSize: 12 }}
+              onClick={() => { void clearDraft(); setRecoverableDraft(null) }}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
       )}
 
       {/* ── Catalog Section ── */}

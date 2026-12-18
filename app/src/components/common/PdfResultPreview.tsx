@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { openDocument, closeDocument, renderPage } from '../../lib/pdfEngine'
+import { loadPageTextLayer, getCachedTextLayer, clearTextLayerCache } from '../../lib/textLayer'
+import { TextLayer, type SpanMatch } from '../PDFViewer/TextLayer'
 import styles from './PdfResultPreview.module.css'
 
 interface Props {
@@ -22,6 +24,9 @@ export function PdfResultPreview({ bytes, fileName }: Props) {
   const [loading,   setLoading]   = useState(true)
   const [error,     setError]     = useState<string | null>(null)
   const [lightbox,  setLightbox]  = useState(false)
+  const [query,     setQuery]     = useState('')
+  const [scanned,   setScanned]   = useState(0)
+  const [activeHit, setActiveHit] = useState(0)
 
   const viewportRef = useRef<HTMLDivElement>(null)
 
@@ -65,9 +70,57 @@ export function PdfResultPreview({ bytes, fileName }: Props) {
 
     return () => {
       cancelled = true
-      if (openedId) closeDocument(openedId).catch(() => {})
+      if (openedId) {
+        clearTextLayerCache(openedId)
+        closeDocument(openedId).catch(() => {})
+      }
     }
   }, [bytes])
+
+  // Index text across pages when user types a search query in the preview
+  useEffect(() => {
+    if (!docId || !query.trim() || pageCount === 0) return
+    let cancelled = false
+    let done = 0
+    for (let i = 0; i < pageCount; i++) {
+      loadPageTextLayer(docId, bytes, i)
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setScanned(++done)
+        })
+    }
+    return () => { cancelled = true }
+  }, [docId, bytes, pageCount, query])
+
+  const allMatches = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!docId || !q) return [] as { page: number; item: number; start: number; len: number }[]
+    const out: { page: number; item: number; start: number; len: number }[] = []
+    for (let p = 0; p < pageCount; p++) {
+      const layer = getCachedTextLayer(docId, p)
+      if (!layer) continue
+      layer.items.forEach((it, itemIdx) => {
+        const s = it.str.toLowerCase()
+        let pos = s.indexOf(q)
+        while (pos !== -1) {
+          out.push({ page: p, item: itemIdx, start: pos, len: q.length })
+          pos = s.indexOf(q, pos + q.length)
+        }
+      })
+    }
+    return out
+  }, [docId, pageCount, query, scanned])
+
+  const matchesOnPage = useMemo<SpanMatch[] | undefined>(() => {
+    if (allMatches.length === 0) return undefined
+    const list: SpanMatch[] = []
+    allMatches.forEach((m, idx) => {
+      if (m.page === pageIndex) {
+        list.push({ item: m.item, start: m.start, len: m.len, active: idx === activeHit })
+      }
+    })
+    return list.length ? list : undefined
+  }, [allMatches, pageIndex, activeHit])
 
   // Compute fitted 100% display dimensions inside the viewport
   const maxFitW = Math.max(240, viewportW - 28)
@@ -231,6 +284,60 @@ export function PdfResultPreview({ bytes, fileName }: Props) {
           </div>
         )}
 
+        <div className={styles.toolGroup} aria-label="Search preview">
+          <input
+            type="text"
+            className={styles.searchInput}
+            placeholder="Search (Enter = next)…"
+            value={query}
+            onChange={e => { setQuery(e.target.value); setActiveHit(0) }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && allMatches.length > 0) {
+                e.preventDefault()
+                const next = e.shiftKey
+                  ? (activeHit - 1 + allMatches.length) % allMatches.length
+                  : (activeHit + 1) % allMatches.length
+                setActiveHit(next)
+                if (allMatches[next].page !== pageIndex) goToPage(allMatches[next].page)
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                setQuery('')
+                setActiveHit(0)
+              }
+            }}
+            aria-label="Search text in preview"
+          />
+          {query.trim() !== '' && (
+            <>
+              <span className={styles.searchCount}>
+                {allMatches.length === 0 ? '0 hits' : `${Math.min(activeHit + 1, allMatches.length)}/${allMatches.length}`}
+              </span>
+              <button
+                type="button"
+                className={styles.toolBtn}
+                disabled={allMatches.length === 0}
+                onClick={() => {
+                  const next = (activeHit - 1 + allMatches.length) % allMatches.length
+                  setActiveHit(next)
+                  if (allMatches[next].page !== pageIndex) goToPage(allMatches[next].page)
+                }}
+                title="Previous match"
+              >↑</button>
+              <button
+                type="button"
+                className={styles.toolBtn}
+                disabled={allMatches.length === 0}
+                onClick={() => {
+                  const next = (activeHit + 1) % allMatches.length
+                  setActiveHit(next)
+                  if (allMatches[next].page !== pageIndex) goToPage(allMatches[next].page)
+                }}
+                title="Next match"
+              >↓</button>
+            </>
+          )}
+        </div>
+
         <div className={styles.toolGroup} aria-label="Zoom controls">
           <button
             type="button"
@@ -291,21 +398,38 @@ export function PdfResultPreview({ bytes, fileName }: Props) {
           </div>
         )}
 
-        {imgUrl && (
-          <img
-            src={imgUrl}
-            alt={fileName ? `${fileName} page ${pageIndex + 1}` : `Page ${pageIndex + 1}`}
-            className={styles.pdfPageImg}
+        {imgUrl && docId && (
+          <div
+            className={styles.pageStage}
             style={{
               width: `${dispW}px`,
               height: `${dispH}px`,
-              maxWidth: 'none',
-              maxHeight: 'none',
               ...(rotation !== 0 ? { transform: `rotate(${rotation}deg)` } : {}),
             }}
-            onClick={() => setLightbox(true)}
-            title="Click to view full size"
-          />
+          >
+            <img
+              src={imgUrl}
+              alt={fileName ? `${fileName} page ${pageIndex + 1}` : `Page ${pageIndex + 1}`}
+              className={styles.pdfPageImg}
+              style={{
+                width: `${dispW}px`,
+                height: `${dispH}px`,
+                maxWidth: 'none',
+                maxHeight: 'none',
+              }}
+            />
+            {rotation === 0 && (
+              <TextLayer
+                docId={docId}
+                bytes={bytes}
+                pageIndex={pageIndex}
+                zoom={dispW / Math.max(1, natCssW)}
+                ptToPx={96 / 72}
+                active
+                matches={matchesOnPage}
+              />
+            )}
+          </div>
         )}
       </div>
 

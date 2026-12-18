@@ -2,6 +2,7 @@ import { useState, useCallback, type ChangeEvent } from 'react'
 import { PDFDocument } from 'pdf-lib'
 import { useFileStore } from '../../lib/fileStore'
 import { preloadEngine } from '../../lib/pdfEngine'
+import { useLeaveGuard } from '../../lib/useLeaveGuard'
 import { PasswordModal } from '../DropZone/PasswordModal'
 import { SiteFooter } from '../Footer/SiteFooter'
 import { DesignerCredit } from '../common/DesignerCredit'
@@ -32,6 +33,7 @@ export function ViewerPage({ mode, onBack }: { mode: Mode; onBack: () => void })
   const [busy,    setBusy]    = useState(false)
   const [error,   setError]   = useState<string | null>(null)
   const [pending, setPending] = useState<{ file: File; bytes: Uint8Array } | null>(null)
+  const { requestLeave, leaveModal } = useLeaveGuard(Boolean(pending), onBack)
 
   const handleFile = useCallback(async (file: File) => {
     setError(null)
@@ -66,13 +68,13 @@ export function ViewerPage({ mode, onBack }: { mode: Mode; onBack: () => void })
     <div className={styles.page}>
       <header className={styles.header}>
         <div className={styles.headerLeft}>
-          <button className={styles.backBtn} onClick={onBack} aria-label="Back to tools">
+          <button className={styles.backBtn} onClick={requestLeave} aria-label="Back to tools">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M19 12H5M12 19l-7-7 7-7"/>
             </svg>
             <span>Back</span>
           </button>
-          <div className={styles.logoBadge} onClick={onBack} style={{ cursor: 'pointer' }} title="Return to home screen">
+          <div className={styles.logoBadge} onClick={requestLeave} style={{ cursor: 'pointer' }} title="Return to home screen">
             <img src="/EDITAR.png" alt="EDITAR" className={styles.logoImg} />
             <span className={styles.logoText}>EDITAR</span>
           </div>
@@ -131,6 +133,7 @@ export function ViewerPage({ mode, onBack }: { mode: Mode; onBack: () => void })
         />
       )}
       <SiteFooter />
+      {leaveModal}
     </div>
   )
 }

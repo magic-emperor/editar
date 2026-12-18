@@ -10,6 +10,8 @@ import { useAIStore } from '../../lib/aiStore'
 import { useAnnotationStore } from '../../lib/annotationStore'
 import { OCRCorrectionLayer } from '../AI/OCRCorrectionLayer'
 import { AnnotationLayer } from './AnnotationLayer'
+import { OverlayLayer } from './OverlayLayer'
+import { FormLayer } from './FormLayer'
 import { TranslationOverlay } from './TranslationOverlay'
 import type { TranslationBlock, TranslationMeta } from '../../lib/translator'
 import styles from './PageCanvas.module.css'
@@ -17,6 +19,7 @@ import styles from './PageCanvas.module.css'
 interface Props {
   docId:          string
   bytes:          Uint8Array
+  password?:      string | null
   pageIndex:      number
   pageSize:       PageSize
   zoom:           number        // controls CSS container dimensions
@@ -33,7 +36,7 @@ interface Props {
 }
 
 export function PageCanvas({
-  docId, bytes, pageIndex, pageSize, zoom, renderScale, ptToPx, matches,
+  docId, bytes, password, pageIndex, pageSize, zoom, renderScale, ptToPx, matches,
   tableMode, tableSelection, onTableSelect, tableBasket, onTableBasketToggle,
   translationBlocks, translationMeta,
 }: Props) {
@@ -93,6 +96,10 @@ export function PageCanvas({
     }).catch(() => {/* cancelled or worker error — already handled by engine */})
   }, [docId, pageIndex, editMode, engineReady, editingEngineLineId, editingEngineRunIndices])
 
+  // Keep latest render callback in a ref so IntersectionObserver doesn't disconnect/flicker on state changes
+  const doRenderRef = useRef(doRender)
+  useEffect(() => { doRenderRef.current = doRender }, [doRender])
+
   // Re-render when scale, editMode or engineRevision changes and page is already visible
   useEffect(() => {
     if (visible.current) doRender()
@@ -107,7 +114,7 @@ export function PageCanvas({
       if (entry.isIntersecting) {
         visible.current = true
         setIsVisible(true)
-        doRender()
+        doRenderRef.current()
       } else {
         visible.current = false
         setIsVisible(false)
@@ -124,7 +131,7 @@ export function PageCanvas({
 
     observer.observe(container)
     return () => observer.disconnect()
-  }, [doRender])
+  }, [])
 
   // Cancel in-flight render on unmount
   useEffect(() => () => { cancelRef.current?.() }, [])
@@ -145,8 +152,10 @@ export function PageCanvas({
       />
       {editMode ? (
         <EditLayer
+          key={`${docId}-${pageIndex}`}
           docId={docId}
           bytes={bytes}
+          password={password}
           pageIndex={pageIndex}
           zoom={zoom}
           ptToPx={ptToPx}
@@ -189,6 +198,16 @@ export function PageCanvas({
         pageIndex={pageIndex}
         scale={zoom * ptToPx}
         active={isVisible && !!activeTool}
+      />
+      <FormLayer
+        pageIndex={pageIndex}
+        scale={zoom * ptToPx}
+      />
+      <OverlayLayer
+        pageIndex={pageIndex}
+        pageWidth={pageSize.width}
+        pageHeight={pageSize.height}
+        scale={zoom * ptToPx}
       />
       {translationBlocks && translationMeta && (
         <TranslationOverlay

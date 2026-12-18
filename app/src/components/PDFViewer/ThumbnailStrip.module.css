@@ -120,3 +120,45 @@
   color:       #1a73e8;
   font-weight: 600;
 }
+
+.thumbRow {
+  position: relative;
+}
+
+.thumbActions {
+  position:   absolute;
+  top:        6px;
+  left:       6px;
+  right:      6px;
+  display:    none;
+  justify-content: center;
+  gap:        2px;
+  padding:    2px 4px;
+  border-radius: 6px;
+  background: rgba(24, 22, 20, 0.85);
+  z-index:    5;
+}
+
+.thumbRow:hover .thumbActions {
+  display: flex;
+}
+
+.actBtn {
+  border:        none;
+  background:    transparent;
+  color:         #ffffff;
+  font-size:     11px;
+  font-weight:   700;
+  width:         20px;
+  height:        20px;
+  border-radius: 4px;
+  cursor:        pointer;
+  padding:       0;
+  line-height:   1;
+}
+.actBtn:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+.actDel:hover {
+  background: #dc2626;
+}

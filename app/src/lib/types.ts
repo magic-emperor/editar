@@ -16,6 +16,7 @@ export interface TextItem {
   fontName?:  string   // native font ref (pdf.js) — used by Phase 3 font matching
   source:     'native' | 'ocr'
   confidence?: number  // 0–100, OCR only; undefined for native (treated as certain)
+  rotated?:   boolean  // true for diagonal/vertical watermarks or rotated runs
 }
 
 // Result of extracting a page's text layer.
