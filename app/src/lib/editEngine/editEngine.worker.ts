@@ -12,13 +12,23 @@ let pageModels = new Map<number, PageModel>()
 let undoStack: Uint8Array[] = []
 let redoStack: Uint8Array[] = []
 
+export interface PreserveSiblingReq {
+  text: string
+  deltaX: number
+}
+
+export interface SplitSegmentReq {
+  siblings: PreserveSiblingReq[]
+  deltaSegX: number
+}
+
 export type EditWorkerReq =
-  | { type: 'init'; id: string; bytes: Uint8Array }
+  | { type: 'init'; id: string; bytes: Uint8Array; password?: string }
   | { type: 'getPageModel'; id: string; pageIndex: number }
   | { type: 'hitTest'; id: string; pageIndex: number; x: number; y: number }
   | { type: 'commitLine'; id: string; pageIndex: number; lineId: string; newText: string }
   | { type: 'commitRun'; id: string; pageIndex: number; objIndex: number; newText: string }
-  | { type: 'commitRunV2'; id: string; pageIndex: number; objIndex: number; removeObjIndices?: number[]; newText: string; style?: { size?: number; color?: [number, number, number]; family?: string; bold?: boolean; italic?: boolean }; newPos?: { x: number; y: number }; initialPos?: { x: number; y: number } }
+  | { type: 'commitRunV2'; id: string; pageIndex: number; objIndex: number; removeObjIndices?: number[]; newText: string; style?: { size?: number; color?: [number, number, number]; family?: string; bold?: boolean; italic?: boolean }; newPos?: { x: number; y: number }; initialPos?: { x: number; y: number }; splitSegment?: SplitSegmentReq }
   | { type: 'redact'; id: string; pageIndex: number; rect: { left: number; top: number; right: number; bottom: number } }
   | { type: 'renderPage'; id: string; pageIndex: number; scale: number; hideLineId?: string; hideObjIndices?: number[] }
   | { type: 'undo'; id: string }
@@ -77,6 +87,81 @@ function isSubsetFont(fontName: string): boolean {
   return /^[A-Z]{6}\+/.test(fontName)
 }
 
+/**
+ * Create and populate a fresh FPDF_PAGEOBJECT text run, trying the original
+ * unembedded standard font first when safe, then falling back to Base-14 fonts.
+ */
+function createStyledTextObj(opts: {
+  P: any
+  M: any
+  doc: any
+  text: string
+  fontSize: number
+  mat: number[]
+  fill: [number, number, number, number]
+  origFont: any
+  canReuseOrigFont: boolean
+  family: string
+  bold: boolean
+  italic: boolean
+}): any {
+  const { P, M, doc, text, fontSize, mat, fill, origFont, canReuseOrigFont, family, bold, italic } = opts
+  const matPtr = malloc(M, 24)
+  new Float32Array(M.HEAPU8.buffer, matPtr, 6).set(mat)
+
+  let newObj = 0
+  let textOk = false
+
+  if (canReuseOrigFont && origFont) {
+    try {
+      newObj = P.FPDFPageObj_CreateTextObj(doc, origFont, fontSize)
+      if (newObj) {
+        P.FPDFPageObj_SetMatrix(newObj, matPtr)
+        const wlen = (text.length + 1) * 2
+        const wp = malloc(M, wlen)
+        writeUtf16Le(M, wp, text)
+        textOk = !!P.FPDFText_SetText(newObj, wp)
+        free(M, wp)
+        if (textOk) {
+          const b = getObjBounds(P, M, newObj)
+          if ((b.right - b.left) <= 0.3 && (b.top - b.bottom) <= 0.3) textOk = false
+        }
+        if (!textOk) { P.FPDFPageObj_Destroy(newObj); newObj = 0 }
+      }
+    } catch {
+      if (newObj) { P.FPDFPageObj_Destroy(newObj); newObj = 0 }
+      textOk = false
+    }
+  }
+
+  if (!newObj || !textOk) {
+    let stdName: string
+    if (family === 'serif' || family === 'ptserif') {
+      stdName = bold && italic ? 'Times-BoldItalic' : bold ? 'Times-Bold' : italic ? 'Times-Italic' : 'Times-Roman'
+    } else if (family === 'mono' || family === 'robotomono') {
+      stdName = bold && italic ? 'Courier-BoldOblique' : bold ? 'Courier-Bold' : italic ? 'Courier-Oblique' : 'Courier'
+    } else {
+      stdName = bold && italic ? 'Helvetica-BoldOblique' : bold ? 'Helvetica-Bold' : italic ? 'Helvetica-Oblique' : 'Helvetica'
+    }
+    const stdFont = P.FPDFText_LoadStandardFont(doc, stdName)
+    if (!stdFont) { free(M, matPtr); throw new Error(`FPDFText_LoadStandardFont failed for: ${stdName}`) }
+    newObj = P.FPDFPageObj_CreateTextObj(doc, stdFont, fontSize)
+    if (!newObj) { free(M, matPtr); throw new Error('FPDFPageObj_CreateTextObj failed with standard font') }
+    P.FPDFPageObj_SetMatrix(newObj, matPtr)
+    const wlen = (text.length + 1) * 2
+    const wp = malloc(M, wlen)
+    writeUtf16Le(M, wp, text)
+    textOk = !!P.FPDFText_SetText(newObj, wp)
+    free(M, wp)
+    if (!textOk) { P.FPDFPageObj_Destroy(newObj); free(M, matPtr); throw new Error('FPDFText_SetText failed even on standard font') }
+  }
+
+  free(M, matPtr)
+  P.FPDFTextObj_SetTextRenderMode(newObj, 0)
+  P.FPDFPageObj_SetFillColor(newObj, fill[0], fill[1], fill[2], fill[3])
+  return newObj
+}
+
 self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
   const req = e.data
   try {
@@ -88,19 +173,12 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
 
     switch (req.type) {
       case 'init': {
-        // Guard: if the doc is already loaded with this exact byte length, skip re-init.
-        // A 2-page PDF causes two EditLayers to call initEditSession concurrently.
-        // Both send 'init'; processing the second would close the first's loaded doc.
-        if (doc) {
-          self.postMessage({ type: 'init', id: req.id, ok: true })
-          break
-        }
         cleanupDoc()
         undoStack = [req.bytes]
         redoStack = []
         docBuf = malloc(M, req.bytes.length)
         M.HEAPU8.set(req.bytes, docBuf)
-        doc = P.FPDF_LoadMemDocument(docBuf, req.bytes.length, '')
+        doc = P.FPDF_LoadMemDocument(docBuf, req.bytes.length, req.password || '')
         if (!doc) throw new Error('FPDF_LoadMemDocument failed')
         self.postMessage({ type: 'init', id: req.id, ok: true })
         break
@@ -212,6 +290,7 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
         const matPtr = malloc(M, 24)
         P.FPDFPageObj_GetMatrix(obj, matPtr)
         const origMat = [...new Float32Array(M.HEAPU8.buffer, matPtr, 6)]
+        free(M, matPtr)
         const matScaleY = Math.hypot(origMat[2], origMat[3])
 
         // Raw font size (effective size = rawFontSize * matScaleY)
@@ -221,10 +300,8 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
         free(M, szPtr)
         const effOrigSize = rawFontSize * (matScaleY > 0.001 ? matScaleY : 1)
         const targetEffSize = (req.style?.size && req.style.size > 0) ? req.style.size : effOrigSize
-        if (matScaleY <= 0.001) {
-          const mf = new Float32Array(M.HEAPU8.buffer, matPtr, 6)
-          mf[0] = 1; mf[1] = 0; mf[2] = 0; mf[3] = 1
-        }
+        const baseMat = matScaleY <= 0.001 ? [1, 0, 0, 1, origMat[4], origMat[5]] : [...origMat]
+        const createOrigSize = matScaleY > 0.001 ? (effOrigSize / matScaleY) : effOrigSize
         const createFontSize = matScaleY > 0.001 ? (targetEffSize / matScaleY) : targetEffSize
 
         // Fill color (RGBA, 0-255 each stored as uint32)
@@ -232,8 +309,16 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
         P.FPDFPageObj_GetFillColor(obj, cPtr, cPtr + 4, cPtr + 8, cPtr + 12)
         const colorArr = [...new Uint32Array(M.HEAPU8.buffer, cPtr, 4)]
         free(M, cPtr)
-        let [fillR, fillG, fillB, fillA] = colorArr
-        if (fillA === 0) fillA = 255
+        const origA = colorArr[3] === 0 ? 255 : colorArr[3]
+        const origFill: [number, number, number, number] = [colorArr[0], colorArr[1], colorArr[2], origA]
+        const editFill: [number, number, number, number] = req.style?.color
+          ? [
+              Math.round(req.style.color[0] * 255),
+              Math.round(req.style.color[1] * 255),
+              Math.round(req.style.color[2] * 255),
+              255,
+            ]
+          : origFill
 
         // Font handle + name + embedded status
         const origFont = P.FPDFTextObj_GetFont(obj)
@@ -245,14 +330,7 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
         const subset = isSubsetFont(fontName)
         const isEmbedded = origFont ? !!P.FPDFFont_GetIsEmbedded(origFont) : false
         const opaqueFontRef = /^(cidfont|f\d+|tt\d+|t\d+|g_d\d+_f\d+)$/i.test(fontName)
-
-        // Apply style overrides if user modified them in the formatting toolbar
-        if (req.style?.color) {
-          fillR = Math.round(req.style.color[0] * 255)
-          fillG = Math.round(req.style.color[1] * 255)
-          fillB = Math.round(req.style.color[2] * 255)
-          fillA = 255
-        }
+        const canReuseOrigFontBase = !subset && !isEmbedded && !opaqueFontRef && !!origFont
 
         const rawIndices = req.removeObjIndices && req.removeObjIndices.length > 0
           ? req.removeObjIndices
@@ -266,8 +344,8 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
         if (undoStack.length > 20) undoStack.shift()
         redoStack = []
 
-        if (!req.newText || req.newText.trim() === '') {
-          free(M, matPtr)
+        const hasEditedText = Boolean(req.newText && req.newText.trim() !== '')
+        if (!hasEditedText && !req.splitSegment) {
           for (const idx of indicesToRemove) {
             const remObj = P.FPDFPage_GetObject(page, idx)
             if (remObj) {
@@ -282,119 +360,76 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
           break
         }
 
-        // ── 3. Create & validate replacement object BEFORE removing originals ──
+        // ── 3. Create & validate replacement object(s) BEFORE removing originals ──
 
-        if (req.newPos) {
-          const matFloats = new Float32Array(M.HEAPU8.buffer, matPtr, 6)
-          if (req.initialPos) {
-            const dx = req.newPos.x - req.initialPos.x
-            const dy = req.newPos.y - req.initialPos.y
-            matFloats[4] += dx
-            matFloats[5] -= dy
-          } else {
-            const pageH = P.FPDF_GetPageHeightF ? P.FPDF_GetPageHeightF(page) : P.FPDF_GetPageHeight(page)
-            matFloats[4] = req.newPos.x
-            matFloats[5] = pageH - (req.newPos.y + targetEffSize * 0.85)
-          }
-        }
+        const origFamily =
+          /mono|courier|consol|typewriter|menlo/i.test(fontName) ? 'mono' :
+          /times|georgia|serif|roman|garamond|cambria/i.test(fontName) ? 'serif' : 'sans'
+        const origBold = /bold|black|heavy|semibold/i.test(fontName)
+        const origItalic = /italic|oblique/i.test(fontName)
 
-        let newObj = 0
-        let textOk = false
+        const editFamily = req.style?.family || origFamily
+        const editBold = req.style?.bold !== undefined ? req.style.bold : origBold
+        const editItalic = req.style?.italic !== undefined ? req.style.italic : origItalic
+        const styleModified =
+          req.style?.bold !== undefined || req.style?.italic !== undefined || Boolean(req.style?.family)
 
-        const userFamily = req.style?.family
-        const userBold = req.style?.bold
-        const userItalic = req.style?.italic
-
-        const isBold = userBold !== undefined ? userBold : /bold|black|heavy|semibold/i.test(fontName)
-        const isItalic = userItalic !== undefined ? userItalic : /italic|oblique/i.test(fontName)
-        const styleModified = userBold !== undefined || userItalic !== undefined || Boolean(userFamily)
-
-        // Strategy A: Original font handle ONLY when unembedded & non-subset & non-synthetic
-        // (embedded/CID subset fonts often lack reverse Unicode cmaps and render invisible glyphs).
-        if (!styleModified && !subset && !isEmbedded && !opaqueFontRef && origFont) {
-          try {
-            newObj = P.FPDFPageObj_CreateTextObj(doc, origFont, createFontSize)
-            if (newObj) {
-              P.FPDFPageObj_SetMatrix(newObj, matPtr)
-              const wlen = (req.newText.length + 1) * 2
-              const wp = malloc(M, wlen)
-              writeUtf16Le(M, wp, req.newText)
-              textOk = !!P.FPDFText_SetText(newObj, wp)
-              free(M, wp)
-              if (textOk) {
-                const b = getObjBounds(P, M, newObj)
-                if ((b.right - b.left) <= 0.3 && (b.top - b.bottom) <= 0.3) {
-                  textOk = false
-                }
-              }
-              if (!textOk) {
-                P.FPDFPageObj_Destroy(newObj)
-                newObj = 0
-              }
+        const createdObjs: any[] = []
+        try {
+          if (req.splitSegment?.siblings) {
+            for (const sib of req.splitSegment.siblings) {
+              if (!sib.text || sib.text.trim() === '') continue
+              const sibMat = [...baseMat]
+              sibMat[4] += sib.deltaX
+              createdObjs.push(createStyledTextObj({
+                P, M, doc,
+                text: sib.text,
+                fontSize: createOrigSize,
+                mat: sibMat,
+                fill: origFill,
+                origFont,
+                canReuseOrigFont: canReuseOrigFontBase,
+                family: origFamily,
+                bold: origBold,
+                italic: origItalic,
+              }))
             }
-          } catch {
-            if (newObj) { P.FPDFPageObj_Destroy(newObj); newObj = 0 }
-            textOk = false
           }
+
+          if (hasEditedText) {
+            const eMat = [...baseMat]
+            const segOffsetX = req.splitSegment?.deltaSegX ?? 0
+            if (req.newPos) {
+              if (req.initialPos) {
+                eMat[4] += segOffsetX + (req.newPos.x - req.initialPos.x)
+                eMat[5] -= req.newPos.y - req.initialPos.y
+              } else {
+                const pageH = P.FPDF_GetPageHeightF ? P.FPDF_GetPageHeightF(page) : P.FPDF_GetPageHeight(page)
+                eMat[4] = req.newPos.x
+                eMat[5] = pageH - (req.newPos.y + targetEffSize * 0.85)
+              }
+            } else {
+              eMat[4] += segOffsetX
+            }
+            createdObjs.push(createStyledTextObj({
+              P, M, doc,
+              text: req.newText,
+              fontSize: createFontSize,
+              mat: eMat,
+              fill: editFill,
+              origFont,
+              canReuseOrigFont: !styleModified && canReuseOrigFontBase,
+              family: editFamily,
+              bold: editBold,
+              italic: editItalic,
+            }))
+          }
+        } catch (err) {
+          for (const created of createdObjs) P.FPDFPageObj_Destroy(created)
+          throw err
         }
 
-        // Strategy B: Standard PDF font fallback or user-selected style
-        if (!newObj || !textOk) {
-          let stdName: string
-          const fam = userFamily || (
-            /mono|courier|consol|typewriter|menlo/i.test(fontName) ? 'mono' :
-            /times|georgia|serif|roman|garamond|cambria/i.test(fontName) ? 'serif' : 'sans'
-          )
-
-          if (fam === 'serif' || fam === 'ptserif') {
-            if (isBold && isItalic) stdName = 'Times-BoldItalic'
-            else if (isBold) stdName = 'Times-Bold'
-            else if (isItalic) stdName = 'Times-Italic'
-            else stdName = 'Times-Roman'
-          } else if (fam === 'mono' || fam === 'robotomono') {
-            if (isBold && isItalic) stdName = 'Courier-BoldOblique'
-            else if (isBold) stdName = 'Courier-Bold'
-            else if (isItalic) stdName = 'Courier-Oblique'
-            else stdName = 'Courier'
-          } else {
-            if (isBold && isItalic) stdName = 'Helvetica-BoldOblique'
-            else if (isBold) stdName = 'Helvetica-Bold'
-            else if (isItalic) stdName = 'Helvetica-Oblique'
-            else stdName = 'Helvetica'
-          }
-
-          const stdFont = P.FPDFText_LoadStandardFont(doc, stdName)
-          if (!stdFont) {
-            free(M, matPtr)
-            throw new Error(`FPDFText_LoadStandardFont failed for: ${stdName}`)
-          }
-
-          newObj = P.FPDFPageObj_CreateTextObj(doc, stdFont, createFontSize)
-          if (!newObj) {
-            free(M, matPtr)
-            throw new Error('FPDFPageObj_CreateTextObj failed with standard font')
-          }
-
-          P.FPDFPageObj_SetMatrix(newObj, matPtr)
-          const wlen = (req.newText.length + 1) * 2
-          const wp = malloc(M, wlen)
-          writeUtf16Le(M, wp, req.newText)
-          textOk = !!P.FPDFText_SetText(newObj, wp)
-          free(M, wp)
-
-          if (!textOk) {
-            P.FPDFPageObj_Destroy(newObj)
-            free(M, matPtr)
-            throw new Error('FPDFText_SetText failed even on standard font')
-          }
-        }
-
-        free(M, matPtr)
-
-        // ── 4. Ensure visible render mode & color, then swap objects ──
-
-        P.FPDFTextObj_SetTextRenderMode(newObj, 0)
-        P.FPDFPageObj_SetFillColor(newObj, fillR, fillG, fillB, fillA)
+        // ── 4. Swap objects & regenerate content stream ──
 
         for (const idx of indicesToRemove) {
           const remObj = P.FPDFPage_GetObject(page, idx)
@@ -404,7 +439,9 @@ self.onmessage = async (e: MessageEvent<EditWorkerReq>) => {
           }
         }
 
-        P.FPDFPage_InsertObject(page, newObj)
+        for (const created of createdObjs) {
+          P.FPDFPage_InsertObject(page, created)
+        }
         P.FPDFPage_GenerateContent(page)
 
         // ── 8. Rebuild page model and respond ──

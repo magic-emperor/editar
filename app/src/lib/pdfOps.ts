@@ -19,6 +19,9 @@ export type PdfOpRequest =
   | { op: 'compress'; file: Uint8Array; level?: 'low' | 'recommended' | 'extreme'; removeMetadata?: boolean }
   | { op: 'watermark'; file: Uint8Array; text: string; opacity: number; position: WatermarkPos }
   | { op: 'pageNumbers'; file: Uint8Array; startAt: number; position: 'bottom-center' | 'bottom-right' }
+  | { op: 'flatten'; file: Uint8Array }
+  | { op: 'crop'; file: Uint8Array; margins: { top: number; right: number; bottom: number; left: number }; pages?: number[] }
+  | { op: 'bates'; file: Uint8Array; prefix: string; startAt: number; digits: number; headerText?: string; footerText?: string; position: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-center' | 'bottom-right' }
   | { op: 'editPage'; file: Uint8Array; edits: EditOp[] }
   | { op: 'imagesToPdf'; images: { bytes: Uint8Array; mime: string }[]; pageSize?: 'fit' | 'a4' | 'letter' }
 
@@ -34,6 +37,9 @@ export async function execOp(req: PdfOpRequest): Promise<Uint8Array | Uint8Array
     case 'compress':    return compressPDF(req.file, req.level, req.removeMetadata)
     case 'watermark':   return addWatermark(req.file, req.text, req.opacity, req.position)
     case 'pageNumbers': return addPageNumbers(req.file, req.startAt, req.position)
+    case 'flatten':     return flattenPDF(req.file)
+    case 'crop':        return cropPDF(req.file, req.margins, req.pages)
+    case 'bates':       return addBatesAndHeaders(req.file, req.prefix, req.startAt, req.digits, req.headerText, req.footerText, req.position)
     case 'editPage':    return editPage(req.file, req.edits)
     case 'imagesToPdf': return imagesToPdf(req.images, req.pageSize)
   }
@@ -292,6 +298,91 @@ async function addPageNumbers(
       color: rgb(0, 0, 0),
     })
   })
+  return save(doc)
+}
+
+async function flattenPDF(file: Uint8Array): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(file)
+  assertUnencrypted(doc, 'flatten')
+  try {
+    doc.getForm().flatten()
+  } catch {
+    // Document may not contain interactive form fields; re-saving still cleans object structure
+  }
+  return save(doc)
+}
+
+async function cropPDF(
+  file: Uint8Array,
+  margins: { top: number; right: number; bottom: number; left: number },
+  targetPages?: number[],
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(file)
+  assertUnencrypted(doc, 'crop')
+  const pages = doc.getPages()
+  const targetSet = targetPages && targetPages.length > 0 ? new Set(targetPages) : null
+  pages.forEach((page, idx) => {
+    if (targetSet && !targetSet.has(idx)) return
+    const crop = page.getCropBox()
+    const newW = Math.max(24, crop.width - margins.left - margins.right)
+    const newH = Math.max(24, crop.height - margins.top - margins.bottom)
+    page.setCropBox(crop.x + margins.left, crop.y + margins.bottom, newW, newH)
+  })
+  return save(doc)
+}
+
+async function addBatesAndHeaders(
+  file: Uint8Array,
+  prefix: string,
+  startAt: number,
+  digits: number,
+  headerText = '',
+  footerText = '',
+  position: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-center' | 'bottom-right' = 'bottom-right',
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(file)
+  assertUnencrypted(doc, 'add Bates stamps')
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const margin = 24
+  const size = 9.5
+  const cleanPad = Math.max(1, Math.min(10, digits))
+
+  doc.getPages().forEach((page, i) => {
+    const { width, height } = page.getSize()
+    const bates = `${prefix}${String(startAt + i).padStart(cleanPad, '0')}`
+    const tw = font.widthOfTextAtSize(bates, size)
+    let bx = margin
+    let by = margin
+    if (position === 'top-left') { bx = margin; by = height - margin - size }
+    else if (position === 'top-right') { bx = width - tw - margin; by = height - margin - size }
+    else if (position === 'bottom-left') { bx = margin; by = margin }
+    else if (position === 'bottom-center') { bx = (width - tw) / 2; by = margin }
+    else { bx = width - tw - margin; by = margin }
+
+    page.drawText(bates, { x: bx, y: by, size, font, color: rgb(0.22, 0.22, 0.25) })
+
+    if (headerText.trim()) {
+      const hw = font.widthOfTextAtSize(headerText.trim(), size)
+      page.drawText(headerText.trim(), {
+        x: Math.max(margin, (width - hw) / 2),
+        y: height - margin - size,
+        size,
+        font,
+        color: rgb(0.32, 0.32, 0.35),
+      })
+    }
+    if (footerText.trim()) {
+      const fw = font.widthOfTextAtSize(footerText.trim(), size)
+      page.drawText(footerText.trim(), {
+        x: position === 'bottom-center' ? margin : Math.max(margin, (width - fw) / 2),
+        y: margin,
+        size,
+        font,
+        color: rgb(0.32, 0.32, 0.35),
+      })
+    }
+  })
+
   return save(doc)
 }
 

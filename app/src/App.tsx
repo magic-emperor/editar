@@ -10,20 +10,22 @@ import { ConvertHub } from './components/Convert/ConvertHub'
 import { ToolPage } from './components/ToolPage/ToolPage'
 import { EditPage } from './components/EditPage/EditPage'
 import { ViewerPage } from './components/ViewerPage/ViewerPage'
+import { ComparePage } from './components/Compare/ComparePage'
 import { MakerIntro } from './components/MakerIntro/MakerIntro'
+import { ErrorBoundary } from './components/common/ErrorBoundary'
 import styles from './App.module.css'
 
-function ViewerLayout({ onOpenConvert }: { onOpenConvert: () => void }) {
+function ViewerLayout({ onOpenConvert, onOpenOpTool }: { onOpenConvert: () => void; onOpenOpTool: (opId: string) => void }) {
   return (
     <div className={styles.viewerLayout}>
-      <EditPanel onOpenConvert={onOpenConvert} />
+      <EditPanel onOpenConvert={onOpenConvert} onOpenOpTool={onOpenOpTool} />
       <PDFViewer onOpenConvert={onOpenConvert} />
     </div>
   )
 }
 
 export default function App() {
-  const { file } = useFileStore()
+  const { file, clear: clearFile } = useFileStore()
   const [theme, , toggleTheme] = useTheme()
 
   const [activeTool,  setActiveTool]  = useState<string | null>(null)
@@ -64,8 +66,20 @@ export default function App() {
     if (file) return null   // transitioning; effect above will clear activeTool
     return (
       <div className={styles.appRoot}>
-        <ViewerPage mode={activeTool} onBack={goBack} />
+        <ErrorBoundary title="Viewer interrupted" onGoHome={goBack}>
+          <ViewerPage mode={activeTool} onBack={goBack} />
+        </ErrorBoundary>
         {/* <PrivacyBadge /> */}
+      </div>
+    )
+  }
+
+  if (activeTool === 'compare') {
+    return (
+      <div className={styles.appRoot}>
+        <ErrorBoundary title="Compare interrupted" onGoHome={goBack}>
+          <ComparePage onBack={goBack} />
+        </ErrorBoundary>
       </div>
     )
   }
@@ -73,7 +87,13 @@ export default function App() {
   if (activeTool?.startsWith('op:')) {
     return (
       <div className={styles.appRoot}>
-        <EditPage opId={activeTool.slice(3)} onBack={goBack} />
+        <ErrorBoundary title="PDF tool interrupted" onGoHome={goBack}>
+          <EditPage
+            opId={activeTool.slice(3)}
+            initialPdf={file ? { name: file.name, bytes: file.bytes } : undefined}
+            onBack={goBack}
+          />
+        </ErrorBoundary>
         {/* <PrivacyBadge /> */}
       </div>
     )
@@ -82,7 +102,9 @@ export default function App() {
   if (activeTool) {
     return (
       <div className={styles.appRoot}>
-        <ToolPage toolId={activeTool} onBack={goBack} />
+        <ErrorBoundary title="Converter interrupted" onGoHome={goBack}>
+          <ToolPage toolId={activeTool} onBack={goBack} />
+        </ErrorBoundary>
         {/* <PrivacyBadge /> */}
       </div>
     )
@@ -93,7 +115,12 @@ export default function App() {
   if (file) {
     return (
       <div className={`${styles.appRoot} ${styles.hasFile}`}>
-        <ViewerLayout onOpenConvert={() => setConvertOpen(true)} />
+        <ErrorBoundary title="Editor interrupted" onGoHome={() => { clearFile(); setActiveTool(null) }}>
+          <ViewerLayout
+            onOpenConvert={() => setConvertOpen(true)}
+            onOpenOpTool={(opId) => setActiveTool(`op:${opId}`)}
+          />
+        </ErrorBoundary>
         {/* <PrivacyBadge /> */}
         {convertOpen && <ConvertHub onClose={() => setConvertOpen(false)} />}
       </div>

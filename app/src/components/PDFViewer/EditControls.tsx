@@ -34,10 +34,15 @@ interface Props {
   style:    EditStyle
   onChange: (patch: Partial<EditStyle>) => void
   position: CSSProperties
+  dragMode?: boolean
+  onToggleDrag?: () => void
+  hasCopiedStyle?: boolean
+  onCopyStyle?: () => void
+  onPasteStyle?: () => void
   onDelete?: () => void
 }
 
-export function EditControls({ style, onChange, position, onDelete }: Props) {
+export function EditControls({ style, onChange, position, dragMode, onToggleDrag, hasCopiedStyle, onCopyStyle, onPasteStyle, onDelete }: Props) {
   const [sizeStr,     setSizeStr]     = useState(String(Math.round(style.size)))
   const [sizeOpen,    setSizeOpen]    = useState(false)
   const [fontOpen,    setFontOpen]    = useState(false)
@@ -204,6 +209,52 @@ export function EditControls({ style, onChange, position, onDelete }: Props) {
       />
 
       <div className={styles.divider} />
+
+      {/* Copy / Paste style (Format Painter) */}
+      {onCopyStyle && (
+        <button
+          type="button"
+          className={styles.btn}
+          onMouseDown={e => { e.preventDefault(); e.stopPropagation() }}
+          onClick={onCopyStyle}
+          title="Copy font, size & color (Format Painter)"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M19 3H5a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2z"/>
+            <path d="M12 11v4"/><path d="M10 15h4v6h-4z"/>
+          </svg>
+        </button>
+      )}
+      {hasCopiedStyle && onPasteStyle && (
+        <button
+          type="button"
+          className={`${styles.btn} ${styles.active}`}
+          onMouseDown={e => { e.preventDefault(); e.stopPropagation() }}
+          onClick={onPasteStyle}
+          title="Apply copied format to this field"
+          style={{ width: 'auto', padding: '0 6px', fontSize: 11 }}
+        >
+          Paste
+        </button>
+      )}
+
+      {/* Drag toggle (lock box for dragging without typing; auto-resets after drop) */}
+      {onToggleDrag && (
+        <button
+          type="button"
+          className={`${styles.btn} ${dragMode ? styles.active : ''}`}
+          onMouseDown={e => { e.preventDefault(); e.stopPropagation() }}
+          onClick={onToggleDrag}
+          title={dragMode ? 'Drag active — drag this text to move (resets after drop)' : 'Drag this text field'}
+          aria-pressed={dragMode}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/>
+            <polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/>
+            <line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/>
+          </svg>
+        </button>
+      )}
 
       {/* Delete */}
       {onDelete && (

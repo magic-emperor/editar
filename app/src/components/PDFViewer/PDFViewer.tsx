@@ -3,14 +3,16 @@ import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 // import * as XLSX from 'xlsx'
 import { useFileStore } from '../../lib/fileStore'
 import { openDocument, closeDocument } from '../../lib/pdfEngine'
+import { closeEditSession } from '../../lib/editEngine/editEngine'
 import { registerDocPassword } from '../../lib/textExtract'
 import { clearFontCache } from '../../lib/intellifont'
-// DISABLED: multi-language OCR dropdown — kept for future translation feature
-// import { setOcrLanguage, getOcrLanguage } from '../../lib/ocr'
-// import { OCR_LANGUAGES } from '../../lib/constants'
+import { setOcrLanguage, getOcrLanguage } from '../../lib/ocr'
+import { OCR_LANGUAGES } from '../../lib/constants'
+import { rotateSinglePage, duplicateSinglePage, deleteSinglePage, moveSinglePage } from '../../lib/pageActions'
 import type { PageSize } from '../../lib/pdfEngine'
 import { DEFAULT_ZOOM, ZOOM_STEPS, BASE_RENDER_SCALE } from '../../lib/constants'
 import { useEditStore } from '../../lib/editStore'
+import { classifyFamily } from '../../lib/fontClassify'
 import { useAIStore } from '../../lib/aiStore'
 import {
   loadPageTextLayer,
@@ -29,6 +31,8 @@ import { AIConsent } from '../AI/AIConsent'
 import { AISettings } from '../AI/AISettings'
 import { AnnotationPanel } from '../Annotations/AnnotationPanel'
 import { useAnnotationStore } from '../../lib/annotationStore'
+import { useOverlayStore } from '../../lib/overlayStore'
+import { useFormStore } from '../../lib/formStore'
 import { TranslatePanel as _TranslatePanel } from './TranslatePanel'
 import type { TranslationBlock, TranslationMeta } from '../../lib/translator'
 import type { SpanMatch } from './TextLayer'
@@ -47,10 +51,12 @@ const DPR = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) 
 const RENDER_MUL = BASE_RENDER_SCALE * DPR
 
 export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: () => void }) {
-  const { file, affectedPages, setPageCount, setAffectedPages, setDocId: setStoreDocId } = useFileStore()
-  const { reset: resetEdits } = useEditStore()
+  const { file, affectedPages, setPageCount, setAffectedPages, setDocId: setStoreDocId, updateBytes } = useFileStore()
+  const { reset: resetEdits, addEdit, setEditMode, editMode, commitActiveEdit } = useEditStore()
   const { aiMode: _aiMode, setAiMode, licenseKey, consentedDocs, resetAIState } = useAIStore()
   const { activeTool, setActiveTool, setHighlightColor, highlightColor, loadForDoc, clearAnnotations } = useAnnotationStore()
+  const { clearDocOverlays } = useOverlayStore()
+  const { fields, flattenOnExport, setFlattenOnExport, loadFields, resetForms } = useFormStore()
 
   const [docId,       setDocId]       = useState<string | null>(null)
   const [pageSizes,   setPageSizes]   = useState<PageSize[]>([])
@@ -59,8 +65,9 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
   const [currentPage, setCurrentPage] = useState(0)
   const [error,       setError]       = useState<string | null>(null)
 
-  // Find-in-page
+  // Find-in-page & Find-and-Replace
   const [searchOpen,   setSearchOpen]   = useState(false)
+  const [showReplace,  setShowReplace]  = useState(false)
   const [query,        setQuery]        = useState('')
   const [matches,      setMatches]      = useState<Match[]>([])
   const [activeMatch,  setActiveMatch]  = useState(0)
@@ -80,6 +87,7 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
 
   // Translate panel + per-page overlay data (disabled — re-enable with translation server)
   const [_translateOpen,    setTranslateOpen]    = useState(false)
+  const [ocrLang, setOcrLang] = useState<string>(getOcrLanguage)
   const [pageTranslations,  setPageTranslations] = useState<
     Record<number, { blocks: TranslationBlock[]; meta: TranslationMeta }>
   >({})
@@ -200,6 +208,7 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
         if (cancelled) { closeDocument(docId); return }
         registerDocPassword(docId, file.password ?? null)
         loadForDoc(docId)
+        loadFields(file.bytes).catch(() => {})
         openedId = docId
         setDocId(docId)
         setStoreDocId(docId)
@@ -219,7 +228,13 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
 
     return () => {
       cancelled = true
-      if (openedId) { closeDocument(openedId); clearTextLayerCache(openedId); clearTableCache(openedId); clearFontCache() }
+      if (openedId) {
+        closeDocument(openedId)
+        closeEditSession().catch(() => {})
+        clearTextLayerCache(openedId)
+        clearTableCache(openedId)
+        clearFontCache()
+      }
       setDocId(null)
       setPageSizes([])
       setTableMode(false)
@@ -232,6 +247,8 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
       resetAIState()
       setActiveTool(null)
       clearAnnotations()
+      clearDocOverlays()
+      resetForms()
     }
   }, [file])
 
@@ -263,7 +280,7 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
       el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement) return
+      if (e.defaultPrevented || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
       if (!docId) return
       if (e.key === 'ArrowDown' || e.key === 'PageDown') {
         e.preventDefault()
@@ -300,14 +317,19 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
 
   // ── Find-in-page ──────────────────────────────────────────────────────────
 
-  // Ctrl/Cmd-F opens find; Escape closes.
+  // Ctrl/Cmd-F opens find; Ctrl/Cmd-H opens find & replace; Escape closes.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault()
         setSearchOpen(true)
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
+        e.preventDefault()
+        setSearchOpen(true)
+        setShowReplace(true)
       } else if (e.key === 'Escape' && searchOpen) {
         setSearchOpen(false)
+        setShowReplace(false)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -365,7 +387,69 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
   const prevMatch = useCallback(() => {
     setActiveMatch(i => (matches.length ? (i - 1 + matches.length) % matches.length : 0))
   }, [matches.length])
-  const closeSearch = useCallback(() => { setSearchOpen(false); setQuery('') }, [])
+  const closeSearch = useCallback(() => { setSearchOpen(false); setShowReplace(false); setQuery('') }, [])
+
+  const applyReplaceForMatches = useCallback((subset: Match[], replacement: string): number => {
+    if (!docId || subset.length === 0) return 0
+    const grouped = new Map<string, { page: number; itemIdx: number; ranges: { start: number; len: number }[] }>()
+    for (const mt of subset) {
+      const key = `${mt.page}:${mt.item}`
+      const g = grouped.get(key) ?? { page: mt.page, itemIdx: mt.item, ranges: [] }
+      g.ranges.push({ start: mt.start, len: mt.len })
+      grouped.set(key, g)
+    }
+    let replacedCount = 0
+    for (const g of grouped.values()) {
+      const cached = getCachedTextLayer(docId, g.page)
+      const ti = cached?.items[g.itemIdx]
+      if (!ti) continue
+      const sorted = [...g.ranges].sort((a, b) => b.start - a.start)
+      let nextStr = ti.str
+      for (const r of sorted) {
+        nextStr = nextStr.slice(0, r.start) + replacement + nextStr.slice(r.start + r.len)
+        replacedCount++
+      }
+      if (nextStr === ti.str) continue
+      ti.str = nextStr
+      const { family, bold, italic } = classifyFamily(ti.fontName)
+      const coverBox = {
+        x: Math.max(0, ti.x - 1),
+        y: Math.max(0, ti.y - 0.5),
+        w: Math.max(8, ti.w + 2),
+        h: Math.max(8, ti.h + 1),
+      }
+      addEdit({
+        id: crypto.randomUUID(),
+        kind: 'replace',
+        page: g.page,
+        bbox: { x: ti.x, y: ti.y, w: Math.max(ti.w + ti.h * 1.2, 40), h: Math.max(ti.h * 1.25, 10) },
+        coverBox,
+        newText: nextStr,
+        style: { size: Math.max(6, ti.h), color: [0, 0, 0], bold, italic, family, fontName: ti.fontName },
+        bg: [1, 1, 1],
+        baselineY: ti.baseline,
+      })
+    }
+    if (replacedCount > 0) setEditMode(true)
+    return replacedCount
+  }, [docId, addEdit, setEditMode])
+
+  const replaceOne = useCallback((replacement: string) => {
+    const mt = matches[activeMatch]
+    if (!mt) return
+    applyReplaceForMatches([mt], replacement)
+    setMatches(prev => prev.filter((_, idx) => idx !== activeMatch))
+    setActiveMatch(i => Math.max(0, Math.min(i, matches.length - 2)))
+  }, [matches, activeMatch, applyReplaceForMatches])
+
+  const replaceAll = useCallback((replacement: string): number => {
+    const count = applyReplaceForMatches(matches, replacement)
+    if (count > 0) {
+      setMatches([])
+      setActiveMatch(0)
+    }
+    return count
+  }, [matches, applyReplaceForMatches])
 
   const matchesByPage = useMemo(() => {
     const map = new Map<number, SpanMatch[]>()
@@ -387,6 +471,18 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
 
   if (!docId) return null
 
+  const applyPageAction = useCallback(async (fn: (bytes: Uint8Array) => Promise<Uint8Array>) => {
+    if (!file) return
+    try {
+      await commitActiveEdit()
+      await closeEditSession().catch(() => {})
+      const next = await fn(file.bytes)
+      updateBytes(next)
+    } catch (err) {
+      console.error('Page action failed:', err)
+    }
+  }, [file, commitActiveEdit, updateBytes])
+
   return (
     <div className={styles.root}>
       <ThumbnailStrip
@@ -395,6 +491,10 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
         currentPage={currentPage}
         onPageClick={jumpToPage}
         affectedPages={affectedPages}
+        onRotatePage={idx => void applyPageAction(b => rotateSinglePage(b, idx, 90))}
+        onDuplicatePage={idx => void applyPageAction(b => duplicateSinglePage(b, idx))}
+        onDeletePage={idx => void applyPageAction(b => deleteSinglePage(b, idx))}
+        onMovePage={(from, to) => void applyPageAction(b => moveSinglePage(b, from, to))}
       />
 
       <div className={styles.main}>
@@ -412,7 +512,64 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
             Click any text to edit, or click anywhere to add text.
           </span>
 
-          <div className={styles.zoomControls}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            {editMode && (
+              <select
+                className={styles.tableBtn}
+                value={ocrLang}
+                onChange={e => {
+                  const next = e.target.value
+                  setOcrLang(next)
+                  void setOcrLanguage(next)
+                }}
+                title="OCR recognition language"
+                aria-label="OCR language"
+              >
+                {OCR_LANGUAGES.map(l => (
+                  <option key={l.code} value={l.code}>OCR: {l.label}</option>
+                ))}
+              </select>
+            )}
+
+            {fields.length > 0 && (
+              <label
+                className={styles.tableBtn}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                title="Bake interactive form inputs permanently into the PDF on Apply / Download"
+              >
+                <input
+                  type="checkbox"
+                  checked={flattenOnExport}
+                  onChange={e => setFlattenOnExport(e.target.checked)}
+                />
+                <span>Flatten Form ({fields.length})</span>
+              </label>
+            )}
+
+            <button
+              type="button"
+              className={tableMode ? styles.tableBtnActive : styles.tableBtn}
+              onClick={() => {
+                setTableMode(m => {
+                  if (m) setTableSelection(null)
+                  return !m
+                })
+              }}
+              title="Detect invoice / document tables and export to Excel or CSV"
+            >
+              Tables
+            </button>
+
+            <button
+              type="button"
+              className={searchOpen ? styles.tableBtnActive : styles.tableBtn}
+              onClick={() => setSearchOpen(o => !o)}
+              title="Find & Replace (Ctrl+F / Ctrl+H)"
+            >
+              Find / Replace
+            </button>
+
+            <div className={styles.zoomControls}>
             <button
               className={styles.zoomBtn}
               onClick={zoomOut}
@@ -428,6 +585,7 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
               disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
               aria-label="Zoom in"
             >+</button>
+            </div>
           </div>
         </div>
 
@@ -442,6 +600,10 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
             onClose={closeSearch}
             scanned={scanned}
             total={pageSizes.length}
+            showReplace={showReplace}
+            onToggleReplace={() => setShowReplace(v => !v)}
+            onReplaceOne={replaceOne}
+            onReplaceAll={replaceAll}
           />
         )}
 
@@ -543,6 +705,7 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
               key={`${docId}-${i}`}
               docId={docId}
               bytes={file!.bytes}
+              password={file?.password ?? null}
               pageIndex={i}
               pageSize={size}
               zoom={zoom}

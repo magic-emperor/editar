@@ -1,6 +1,9 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { openDocument, closeDocument, runOp, splitDocument } from '../../lib/pdfEngine'
 import type { PageSize } from '../../lib/pdfEngine'
+import { unlockPdfDocument } from '../../lib/pageActions'
+import { useFileStore } from '../../lib/fileStore'
+import { useLeaveGuard } from '../../lib/useLeaveGuard'
 import type { WatermarkPos } from '../../lib/pdfOps'
 import { dl, fmtSize, previewKind } from '../../lib/resultPreview'
 import { zipFiles } from '../../lib/zip'
@@ -38,7 +41,7 @@ function parseSplitIndices(input: string, pageCount: number): number[] {
 
 // ── Op config ─────────────────────────────────────────────────────────────────
 
-type OpId = 'merge' | 'split' | 'extract' | 'remove' | 'reorder' | 'rotate' | 'compress' | 'watermark' | 'pageNumbers'
+type OpId = 'merge' | 'split' | 'extract' | 'remove' | 'reorder' | 'rotate' | 'compress' | 'watermark' | 'pageNumbers' | 'flatten' | 'crop' | 'bates' | 'unlock'
 
 const OP_META: Record<OpId, { label: string; note: string; multi?: boolean }> = {
   merge:       { label: 'Merge PDFs',       note: 'Combine multiple PDF files into a single document.',              multi: true },
@@ -50,6 +53,10 @@ const OP_META: Record<OpId, { label: string; note: string; multi?: boolean }> = 
   compress:    { label: 'Compress PDF',     note: 'Reduce file size using PDF object stream optimisation.'                    },
   watermark:   { label: 'Add Watermark',    note: 'Stamp text onto every page at a chosen position and opacity.'             },
   pageNumbers: { label: 'Add Page Numbers', note: 'Append page numbers to every page at the bottom.'                         },
+  flatten:     { label: 'Flatten PDF',      note: 'Lock interactive form fields permanently into static PDF pages.'          },
+  crop:        { label: 'Crop Pages',       note: 'Trim page margins uniformly across all or selected pages.'                },
+  bates:       { label: 'Bates & Headers',  note: 'Apply sequential Bates numbers and custom headers or footers.'            },
+  unlock:      { label: 'Unlock PDF',       note: 'Save a password-free unlocked copy of an encrypted PDF locally.'           },
 }
 
 // ── PdfInfo ───────────────────────────────────────────────────────────────────
@@ -98,8 +105,17 @@ function DropZone({
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-export function EditPage({ opId, onBack }: { opId: string; onBack: () => void }) {
+export function EditPage({
+  opId,
+  initialPdf,
+  onBack,
+}: {
+  opId: string
+  initialPdf?: { name: string; bytes: Uint8Array }
+  onBack: () => void
+}) {
   const op = OP_META[opId as OpId]
+  const { openFile } = useFileStore()
 
   // ── PDF state ──
   const [pdfs,      setPdfs]      = useState<PdfInfo[]>([])
@@ -118,6 +134,13 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
   const [pnPos,       setPnPos]       = useState<'bottom-center' | 'bottom-right'>('bottom-center')
   const [compressLevel, setCompressLevel] = useState<'low' | 'recommended' | 'extreme'>('recommended')
   const [removeMeta,  setRemoveMeta]  = useState(true)
+  const [cropMargins, setCropMargins] = useState({ top: 24, right: 24, bottom: 24, left: 24 })
+  const [batesPrefix, setBatesPrefix] = useState('INV-')
+  const [batesDigits, setBatesDigits] = useState(4)
+  const [batesHeader, setBatesHeader] = useState('')
+  const [batesFooter, setBatesFooter] = useState('')
+  const [batesPos,    setBatesPos]    = useState<'top-left' | 'top-right' | 'bottom-left' | 'bottom-center' | 'bottom-right'>('bottom-right')
+  const [unlockPassword, setUnlockPassword] = useState('')
 
   // ── Run state ──
   const [running, setRunning] = useState(false)
@@ -137,7 +160,24 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
   // Close every open document handle on unmount
   const pdfsRef = useRef(pdfs)
   pdfsRef.current = pdfs
-  useEffect(() => () => { pdfsRef.current.forEach(p => closeDocument(p.docId)) }, [])
+  useEffect(() => () => { pdfsRef.current.forEach(p => { if (p.docId) closeDocument(p.docId) }) }, [])
+
+  // Pre-load the open editor PDF when launched from the viewer toolbar
+  const preloadedRef = useRef(false)
+  useEffect(() => {
+    if (!initialPdf || preloadedRef.current) return
+    preloadedRef.current = true
+    let cancelled = false
+    setLoading(true)
+    openDocument(initialPdf.bytes)
+      .then(({ docId, pageCount, pageSizes }) => {
+        if (cancelled) { closeDocument(docId); return }
+        setPdfs([{ name: initialPdf.name, bytes: initialPdf.bytes, pageCount, docId, pageSizes }])
+      })
+      .catch(() => {})
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [initialPdf])
 
   // Build/revoke a Blob URL for the file currently being previewed (image/PDF kinds only)
   useEffect(() => {
@@ -158,14 +198,21 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
     try {
       const infos: PdfInfo[] = await Promise.all(files.map(async f => {
         const bytes = new Uint8Array(await f.arrayBuffer())
-        const { docId, pageCount, pageSizes } = await openDocument(bytes)
-        return { name: f.name, bytes, pageCount, docId, pageSizes }
+        try {
+          const { docId, pageCount, pageSizes } = await openDocument(bytes)
+          return { name: f.name, bytes, pageCount, docId, pageSizes }
+        } catch (err) {
+          if (opId === 'unlock') {
+            return { name: f.name, bytes, pageCount: 0, docId: '', pageSizes: [] }
+          }
+          throw err
+        }
       }))
       if (isMulti) {
         setPdfs(prev => [...prev, ...infos])
       } else {
         setPdfs(prev => {
-          prev.forEach(p => closeDocument(p.docId))
+          prev.forEach(p => { if (p.docId) closeDocument(p.docId) })
           return [infos[0]]
         })
       }
@@ -174,13 +221,13 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
     } finally {
       setLoading(false)
     }
-  }, [isMulti])
+  }, [isMulti, opId])
 
   const [dragIdx, setDragIdx] = useState<number | null>(null)
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null)
 
   const removePdf = (i: number) => setPdfs(p => {
-    closeDocument(p[i].docId)
+    if (p[i].docId) closeDocument(p[i].docId)
     return p.filter((_, j) => j !== i)
   })
 
@@ -195,7 +242,7 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
   }
 
   const resetAll = () => {
-    pdfs.forEach(p => closeDocument(p.docId))
+    pdfs.forEach(p => { if (p.docId) closeDocument(p.docId) })
     setPdfs([])
     setPdfError(null)
     setLogs([])
@@ -220,6 +267,7 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
     pageRange, newOrder, rotateAngle, rotatePages,
     wmText, wmPos, wmOpacity, pnStart, pnPos,
     compressLevel, removeMeta,
+    cropMargins, batesPrefix, batesDigits, batesHeader, batesFooter, batesPos, unlockPassword,
   })
 
   const defaultZipName = `${firstPdf?.name.replace(/\.pdf$/i, '') ?? 'files'}-split.zip`
@@ -232,6 +280,13 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
     setRunning(true); setRunErr(null); setLogs([]); setResult(null); setLastRunSig(null); setPreviewIndex(null); setCustomNames({}); setCustomZipName(null)
     log(`Starting ${meta.label}…`)
     let produced = false
+    const publishResult = (files: ResultFile[]) => {
+      setResult({ files })
+      if (files.length > 0 && previewKind(files[0].mime) !== 'none') {
+        setPreviewIndex(0)
+      }
+    }
+
     try {
       const stem = firstPdf?.name.replace(/\.pdf$/i, '') ?? 'merged'
       const pc   = firstPdf?.pageCount ?? 0
@@ -239,7 +294,7 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
       if (opId === 'merge') {
         const merged = await runOp({ op: 'merge', files: pdfs.map(p => p.bytes) })
         log(`Done — ${fmtSize(merged.length)}`)
-        setResult({ files: [{ name: 'merged.pdf', bytes: merged, mime: 'application/pdf' }] })
+        publishResult([{ name: 'merged.pdf', bytes: merged, mime: 'application/pdf' }])
 
       } else if (opId === 'split') {
         const indices = parseSplitIndices(pageRange, pc)
@@ -247,7 +302,7 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
         log(`Splitting at indices: ${indices.join(', ')}`)
         const parts = await splitDocument(firstPdf!.bytes, indices)
         log(`Done — ${parts.length} file(s) ready`)
-        setResult({ files: parts.map((p, i) => ({ name: `${stem}-part${i + 1}.pdf`, bytes: p, mime: 'application/pdf' })) })
+        publishResult(parts.map((p, i) => ({ name: `${stem}-part${i + 1}.pdf`, bytes: p, mime: 'application/pdf' })))
 
       } else if (opId === 'extract') {
         const pages = parsePageRanges(pageRange, pc)
@@ -255,7 +310,7 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
         log(`Extracting pages: ${pages.map(p => p + 1).join(', ')}`)
         const res = await runOp({ op: 'extract', file: firstPdf!.bytes, pages })
         log(`Done — ${fmtSize(res.length)}`)
-        setResult({ files: [{ name: `${stem}-extracted.pdf`, bytes: res, mime: 'application/pdf' }] })
+        publishResult([{ name: `${stem}-extracted.pdf`, bytes: res, mime: 'application/pdf' }])
 
       } else if (opId === 'remove') {
         const pages = parsePageRanges(pageRange, pc)
@@ -263,7 +318,7 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
         log(`Removing pages: ${pages.map(p => p + 1).join(', ')}`)
         const res = await runOp({ op: 'remove', file: firstPdf!.bytes, pages })
         log(`Done — ${fmtSize(res.length)}`)
-        setResult({ files: [{ name: `${stem}-removed.pdf`, bytes: res, mime: 'application/pdf' }] })
+        publishResult([{ name: `${stem}-removed.pdf`, bytes: res, mime: 'application/pdf' }])
 
       } else if (opId === 'reorder') {
         const order = newOrder.split(',').map(s => parseInt(s.trim(), 10) - 1)
@@ -273,7 +328,7 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
         log(`Reordering to: ${order.map(n => n + 1).join(', ')}`)
         const res = await runOp({ op: 'reorder', file: firstPdf!.bytes, newOrder: order })
         log(`Done — ${fmtSize(res.length)}`)
-        setResult({ files: [{ name: `${stem}-reordered.pdf`, bytes: res, mime: 'application/pdf' }] })
+        publishResult([{ name: `${stem}-reordered.pdf`, bytes: res, mime: 'application/pdf' }])
 
       } else if (opId === 'rotate') {
         let bytes = firstPdf!.bytes
@@ -286,7 +341,7 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
           bytes = await runOp({ op: 'rotate', file: bytes, pageIndex: idx, rotateDegrees: rotateAngle })
         }
         log(`Done — ${fmtSize(bytes.length)}`)
-        setResult({ files: [{ name: `${stem}-rotated.pdf`, bytes, mime: 'application/pdf' }] })
+        publishResult([{ name: `${stem}-rotated.pdf`, bytes, mime: 'application/pdf' }])
 
       } else if (opId === 'compress') {
         log(`Compressing PDF with ${compressLevel} profile…`)
@@ -304,20 +359,54 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
         } else {
           log(`✓ Done — ${fmtSize(res.length)} (Document was already highly optimized)`)
         }
-        setResult({ files: [{ name: `${stem}-compressed.pdf`, bytes: res, mime: 'application/pdf' }] })
+        publishResult([{ name: `${stem}-compressed.pdf`, bytes: res, mime: 'application/pdf' }])
 
       } else if (opId === 'watermark') {
         if (!wmText.trim()) { setRunErr('Enter watermark text.'); return }
         log(`Adding watermark "${wmText}" at ${wmPos}, opacity ${wmOpacity}`)
         const res = await runOp({ op: 'watermark', file: firstPdf!.bytes, text: wmText, opacity: wmOpacity, position: wmPos })
         log(`Done — ${fmtSize(res.length)}`)
-        setResult({ files: [{ name: `${stem}-watermarked.pdf`, bytes: res, mime: 'application/pdf' }] })
+        publishResult([{ name: `${stem}-watermarked.pdf`, bytes: res, mime: 'application/pdf' }])
 
       } else if (opId === 'pageNumbers') {
         log(`Adding page numbers starting at ${pnStart}, position: ${pnPos}`)
         const res = await runOp({ op: 'pageNumbers', file: firstPdf!.bytes, startAt: pnStart, position: pnPos })
         log(`Done — ${fmtSize(res.length)}`)
-        setResult({ files: [{ name: `${stem}-numbered.pdf`, bytes: res, mime: 'application/pdf' }] })
+        publishResult([{ name: `${stem}-numbered.pdf`, bytes: res, mime: 'application/pdf' }])
+
+      } else if (opId === 'flatten') {
+        log('Flattening form fields into static pages…')
+        const res = await runOp({ op: 'flatten', file: firstPdf!.bytes })
+        log(`Done — ${fmtSize(res.length)}`)
+        publishResult([{ name: `${stem}-flattened.pdf`, bytes: res, mime: 'application/pdf' }])
+
+      } else if (opId === 'crop') {
+        const pages = pageRange.trim() ? parsePageRanges(pageRange, pc) : undefined
+        log(`Cropping margins (T:${cropMargins.top}, R:${cropMargins.right}, B:${cropMargins.bottom}, L:${cropMargins.left} pt)`)
+        const res = await runOp({ op: 'crop', file: firstPdf!.bytes, margins: cropMargins, pages })
+        log(`Done — ${fmtSize(res.length)}`)
+        publishResult([{ name: `${stem}-cropped.pdf`, bytes: res, mime: 'application/pdf' }])
+
+      } else if (opId === 'bates') {
+        log(`Applying Bates numbering "${batesPrefix}${String(pnStart).padStart(batesDigits, '0')}"…`)
+        const res = await runOp({
+          op: 'bates',
+          file: firstPdf!.bytes,
+          prefix: batesPrefix,
+          startAt: pnStart,
+          digits: batesDigits,
+          headerText: batesHeader,
+          footerText: batesFooter,
+          position: batesPos,
+        })
+        log(`Done — ${fmtSize(res.length)}`)
+        publishResult([{ name: `${stem}-bates.pdf`, bytes: res, mime: 'application/pdf' }])
+
+      } else if (opId === 'unlock') {
+        log('Decrypting PDF locally…')
+        const res = await unlockPdfDocument(firstPdf!.bytes, unlockPassword)
+        log(`Done — ${fmtSize(res.length)}`)
+        publishResult([{ name: `${stem}-unlocked.pdf`, bytes: res, mime: 'application/pdf' }])
       }
       produced = true
       setLastRunSig(currentSig)
@@ -368,7 +457,9 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
     gridBadge = i => pages.has(i) ? { kind: 'rotate', label: `${rotateAngle}°` } : null
   }
 
-  const showPagePreview = !isMulti && !!firstPdf
+  const hasResultPreview = Boolean(result && previewIndex !== null && result.files[previewIndex])
+  const showPagePreview = !isMulti && !!firstPdf && firstPdf.docId !== '' && firstPdf.pageSizes.length > 0 && !hasResultPreview
+  const { requestLeave, leaveModal } = useLeaveGuard(pdfs.length > 0 || result !== null, onBack)
 
   // ── Render ────────────────────────────────────────────────────────────────
 
@@ -376,13 +467,13 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
     <div className={styles.page}>
       <header className={styles.header}>
         <div className={styles.headerLeft}>
-          <button className={styles.backBtn} onClick={onBack} aria-label="Back to tools">
+          <button className={styles.backBtn} onClick={requestLeave} aria-label="Back to tools">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M19 12H5M12 19l-7-7 7-7"/>
             </svg>
             <span>Back</span>
           </button>
-          <div className={styles.logoBadge} onClick={onBack} style={{ cursor: 'pointer' }} title="Return to home screen">
+          <div className={styles.logoBadge} onClick={requestLeave} style={{ cursor: 'pointer' }} title="Return to home screen">
             <img src="/EDITAR.png" alt="EDITAR" className={styles.logoImg} />
             <span className={styles.logoText}>EDITAR</span>
           </div>
@@ -512,7 +603,7 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
             </p>
           )}
 
-          {/* ── Output preview in the wide left space ── */}
+          {/* ── Output preview replaces original preview once processed ── */}
           {result && previewIndex !== null && result.files[previewIndex] && (() => {
             const pf = result.files[previewIndex]
             const pKind = previewKind(pf.mime)
@@ -520,15 +611,46 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
             return (
               <div className={styles.previewPanel}>
                 <div className={styles.previewHeader}>
-                  <span className={styles.previewTitle}>Preview: <strong>{pName}</strong></span>
-                  <button
-                    type="button"
-                    className={styles.previewCloseBtn}
-                    onClick={() => setPreviewIndex(null)}
-                    aria-label="Close preview"
-                  >
-                    ✕ Close preview
-                  </button>
+                  <span className={styles.previewTitle}>
+                    <span style={{ color: '#15803d', fontWeight: 700, marginRight: 6 }}>✓ Edited Output:</span>
+                    <strong>{pName}</strong>
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {result.files.length > 1 && result.files.map((_, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        className={`${styles.pill} ${previewIndex === idx ? styles.pillOn : ''}`}
+                        onClick={() => setPreviewIndex(idx)}
+                      >
+                        Part {idx + 1}
+                      </button>
+                    ))}
+                    {pKind === 'pdf' && (
+                      <button
+                        type="button"
+                        className={styles.previewCloseBtn}
+                        onClick={async () => {
+                          const f = new File([pf.bytes.slice().buffer], pName, { type: 'application/pdf' })
+                          await openFile(f)
+                          onBack()
+                        }}
+                        title="Open this processed PDF in the full interactive PDF Editor"
+                      >
+                        Edit PDF →
+                      </button>
+                    )}
+                    {!isMulti && (
+                      <button
+                        type="button"
+                        className={styles.previewCloseBtn}
+                        onClick={() => setPreviewIndex(null)}
+                        aria-label="Show original document"
+                      >
+                        Show original
+                      </button>
+                    )}
+                  </div>
                 </div>
                 {pKind === 'text' && (
                   <TextPreviewPanel text={new TextDecoder().decode(pf.bytes)} />
@@ -572,17 +694,30 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
             </div>
           )}
 
-          {(opId === 'extract' || opId === 'remove') && (
-            <div className={styles.optBox}>
-              <h2 className={styles.secLabel}>{opId === 'extract' ? 'Pages to extract' : 'Pages to remove'}</h2>
-              <input
-                className={styles.textInput}
-                placeholder={`e.g. "1-3, 5, 8-10"${firstPdf ? ` (${firstPdf.pageCount} pages total)` : ''}`}
-                value={pageRange}
-                onChange={e => setPageRange(e.target.value)}
-              />
-            </div>
-          )}
+          {(opId === 'extract' || opId === 'remove') && (() => {
+            const sel = parsePageRanges(pageRange, pc)
+            const selLabels = sel.map(n => n + 1).join(', ')
+            return (
+              <div className={styles.optBox}>
+                <h2 className={styles.secLabel}>{opId === 'extract' ? 'Pages to extract (keep only these)' : 'Pages to remove (delete these)'}</h2>
+                <input
+                  className={styles.textInput}
+                  placeholder={`e.g. "1-3, 5, 8-10"${firstPdf ? ` (${firstPdf.pageCount} pages total)` : ''}`}
+                  value={pageRange}
+                  onChange={e => setPageRange(e.target.value)}
+                />
+                <p className={styles.optHint}>
+                  {opId === 'extract'
+                    ? (sel.length > 0 && pc > 0
+                        ? `Keeps ONLY page(s) ${selLabels} → output has ${sel.length} of ${pc} pages.`
+                        : 'Difference: Extract keeps ONLY the pages you list and discards all others.')
+                    : (sel.length > 0 && pc > 0
+                        ? `Deletes page(s) ${selLabels} → output keeps ${Math.max(0, pc - sel.length)} of ${pc} pages.`
+                        : 'Difference: Remove deletes the pages you list and keeps all remaining pages.')}
+                </p>
+              </div>
+            )
+          })()}
 
           {opId === 'reorder' && (
             <div className={styles.optBox}>
@@ -684,6 +819,9 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
                   <button className={`${styles.pill} ${pnPos === 'bottom-right'  ? styles.pillOn : ''}`} onClick={() => setPnPos('bottom-right')}>Bottom right</button>
                 </div>
               </div>
+              <p className={styles.optHint}>
+                Stamps sequential page numbers ({pnStart}, {pnStart + 1}…) into the bottom margin of each page; preview switches to the numbered PDF right after completion.
+              </p>
             </div>
           )}
 
@@ -720,6 +858,89 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
                   <span>Strip metadata & XML history (smaller file, private)</span>
                 </label>
               </div>
+            </div>
+          )}
+
+          {opId === 'crop' && (
+            <div className={styles.optBox}>
+              <h2 className={styles.secLabel}>Crop margins (PDF points · 72pt = 1 in)</h2>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                {(['top', 'right', 'bottom', 'left'] as const).map(side => (
+                  <label key={side} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>
+                    <span style={{ textTransform: 'capitalize' }}>{side}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={300}
+                      className={styles.textInput}
+                      style={{ width: 70 }}
+                      value={cropMargins[side]}
+                      onChange={e => setCropMargins(m => ({ ...m, [side]: Math.max(0, parseInt(e.target.value, 10) || 0) }))}
+                    />
+                  </label>
+                ))}
+              </div>
+              <input
+                className={styles.textInput}
+                placeholder="Pages (optional, e.g. 1-3 — blank = all)"
+                value={pageRange}
+                onChange={e => setPageRange(e.target.value)}
+                style={{ marginTop: 8 }}
+              />
+            </div>
+          )}
+
+          {opId === 'bates' && (
+            <div className={styles.optBox}>
+              <h2 className={styles.secLabel}>Bates & Header / Footer</h2>
+              <div className={styles.optRow}>
+                <span className={styles.optLabel}>Prefix</span>
+                <input className={styles.textInput} value={batesPrefix} onChange={e => setBatesPrefix(e.target.value)} placeholder="INV-" style={{ flex: 1 }} />
+              </div>
+              <div className={styles.optRow}>
+                <span className={styles.optLabel}>Start / Digits</span>
+                <input type="number" min={1} className={styles.textInput} value={pnStart} onChange={e => setPnStart(Math.max(1, parseInt(e.target.value, 10) || 1))} style={{ width: 65 }} />
+                <input type="number" min={1} max={8} className={styles.textInput} value={batesDigits} onChange={e => setBatesDigits(Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 4)))} style={{ width: 55 }} title="Zero-pad digits" />
+              </div>
+              <div className={styles.optRow}>
+                <span className={styles.optLabel}>Position</span>
+                <select className={styles.select} value={batesPos} onChange={e => setBatesPos(e.target.value as typeof batesPos)}>
+                  <option value="bottom-right">Bottom right</option>
+                  <option value="bottom-center">Bottom center</option>
+                  <option value="bottom-left">Bottom left</option>
+                  <option value="top-right">Top right</option>
+                  <option value="top-left">Top left</option>
+                </select>
+              </div>
+              <div className={styles.optRow}>
+                <span className={styles.optLabel}>Header</span>
+                <input className={styles.textInput} value={batesHeader} onChange={e => setBatesHeader(e.target.value)} placeholder="Optional header text" style={{ flex: 1 }} />
+              </div>
+              <div className={styles.optRow}>
+                <span className={styles.optLabel}>Footer</span>
+                <input className={styles.textInput} value={batesFooter} onChange={e => setBatesFooter(e.target.value)} placeholder="Optional footer text" style={{ flex: 1 }} />
+              </div>
+            </div>
+          )}
+
+          {opId === 'unlock' && (
+            <div className={styles.optBox}>
+              <h2 className={styles.secLabel}>PDF Password</h2>
+              <input
+                type="password"
+                className={styles.textInput}
+                value={unlockPassword}
+                onChange={e => setUnlockPassword(e.target.value)}
+                placeholder="Enter document open password (if required)"
+              />
+              <p className={styles.optHint}>Unlocks password-protected PDFs locally and saves an open copy.</p>
+            </div>
+          )}
+
+          {opId === 'flatten' && (
+            <div className={styles.optBox}>
+              <h2 className={styles.secLabel}>Flatten Document</h2>
+              <p className={styles.optHint}>Converts filled form inputs permanently into non-editable PDF content.</p>
             </div>
           )}
 
@@ -845,6 +1066,7 @@ export function EditPage({ opId, onBack }: { opId: string; onBack: () => void })
         </section>
       </div>
       <SiteFooter />
+      {leaveModal}
     </div>
   )
 }

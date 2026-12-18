@@ -1,3 +1,11 @@
+export interface EditRunPart {
+  text: string
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
 export interface EditRun {
   index: number // object index in FPDFPage
   text: string
@@ -12,6 +20,7 @@ export interface EditRun {
   isEmbedded: boolean
   editable: boolean
   nonEditableReason?: string
+  parts?: EditRunPart[]
 }
 
 export interface EditLine {

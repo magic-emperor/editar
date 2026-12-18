@@ -6,6 +6,8 @@ import { FileStoreProvider } from './lib/fileStore.tsx'
 import { EditStoreProvider } from './lib/editStore.tsx'
 import { AIStoreProvider } from './lib/aiStore.tsx'
 import { AnnotationStoreProvider } from './lib/annotationStore.tsx'
+import { OverlayStoreProvider } from './lib/overlayStore.tsx'
+import { FormStoreProvider } from './lib/formStore.tsx'
 import App from './App.tsx'
 
 createRoot(document.getElementById('root')!).render(
@@ -14,7 +16,11 @@ createRoot(document.getElementById('root')!).render(
       <EditStoreProvider>
         <AIStoreProvider>
           <AnnotationStoreProvider>
-            <App />
+            <OverlayStoreProvider>
+              <FormStoreProvider>
+                <App />
+              </FormStoreProvider>
+            </OverlayStoreProvider>
           </AnnotationStoreProvider>
         </AIStoreProvider>
       </EditStoreProvider>

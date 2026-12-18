@@ -1,4 +1,4 @@
-import { useTheme } from '../../lib/theme'
+import { useTheme, toggleThemeAnimated } from '../../lib/theme'
 import styles from './ThemeToggleButton.module.css'
 
 interface Props {
@@ -6,18 +6,23 @@ interface Props {
 }
 
 export function ThemeToggleButton({ compact = false }: Props) {
-  const [theme, , toggleTheme] = useTheme()
+  const [theme] = useTheme()
   const isDark = theme === 'dark'
+
+  const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    toggleThemeAnimated({ x: r.left + r.width / 2, y: r.top + r.height / 2 })
+  }
 
   return (
     <button
       type="button"
       className={`${styles.btn} ${compact ? styles.compact : ''}`}
-      onClick={toggleTheme}
+      onClick={handleClick}
       aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
       title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
     >
-      <span className={styles.icon} aria-hidden="true">
+      <span key={theme} className={styles.icon} aria-hidden="true">
         {isDark ? (
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
             <circle cx="12" cy="12" r="4" />

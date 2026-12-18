@@ -44,21 +44,53 @@ function send<T extends EditWorkerRes>(
   })
 }
 
-// Singleton promise — prevents two EditLayers (from a 2-page PDF) from both
-// sending 'init' to the worker, which would cause the second one to close the
-// doc the first one just loaded (cleanupDoc race). Track bytes ref so new docs reset cleanly.
+export interface PreserveSibling {
+  text: string
+  deltaX: number
+}
+
+export interface SplitSegmentSpec {
+  siblings: PreserveSibling[]
+  deltaSegX: number
+}
+
+// Serialized session state — prevents concurrent multi-page EditLayer mounts or
+// rapid file switches from interleaving init/close, and never caches failed inits.
 let _sessionInitPromise: Promise<void> | null = null
 let _sessionBytesRef: Uint8Array | null = null
+let _sessionPassword: string | null = null
+let _lifecycleQueue: Promise<void> = Promise.resolve()
 
-export async function initEditSession(bytes: Uint8Array): Promise<void> {
-  if (_sessionInitPromise && _sessionBytesRef !== bytes) {
-    await closeEditSession().catch(() => {})
+export function initEditSession(bytes: Uint8Array, password?: string | null): Promise<void> {
+  const pw = password ?? null
+  if (_sessionInitPromise && _sessionBytesRef === bytes && _sessionPassword === pw) {
+    return _sessionInitPromise
   }
-  if (!_sessionInitPromise) {
+  const next = _lifecycleQueue.then(async () => {
+    if (_sessionInitPromise && _sessionBytesRef === bytes && _sessionPassword === pw) {
+      return _sessionInitPromise
+    }
     _sessionBytesRef = bytes
-    _sessionInitPromise = send<{ type: 'init'; id: string; ok: true }>({ type: 'init', bytes }).then(() => {})
-  }
-  return _sessionInitPromise
+    _sessionPassword = pw
+    const initCall = send<{ type: 'init'; id: string; ok: true }>({
+      type: 'init',
+      bytes,
+      password: pw ?? undefined,
+    }).then(() => {})
+    _sessionInitPromise = initCall
+    try {
+      await initCall
+    } catch (err) {
+      if (_sessionInitPromise === initCall) {
+        _sessionInitPromise = null
+        _sessionBytesRef = null
+        _sessionPassword = null
+      }
+      throw err
+    }
+  })
+  _lifecycleQueue = next.catch(() => {})
+  return next
 }
 
 export async function getPageModel(pageIndex: number): Promise<PageModel> {
@@ -101,6 +133,7 @@ export async function commitRunV2Edit(
   newPos?: { x: number; y: number },
   initialPos?: { x: number; y: number },
   removeObjIndices?: number[],
+  splitSegment?: SplitSegmentSpec,
 ): Promise<{ model: PageModel }> {
   const res = await send<{ type: 'commitRunV2'; id: string; ok: true; model: PageModel }>({
     type: 'commitRunV2',
@@ -111,6 +144,7 @@ export async function commitRunV2Edit(
     style,
     newPos,
     initialPos,
+    splitSegment,
   })
   return { model: res.model }
 }
@@ -183,9 +217,14 @@ export async function saveEngineDoc(): Promise<Uint8Array> {
   return res.bytes
 }
 
-export async function closeEditSession(): Promise<void> {
-  await send<{ type: 'close'; id: string; ok: true }>({ type: 'close' })
-  // Reset singleton so next edit session (new PDF or re-open) re-inits cleanly
-  _sessionInitPromise = null
-  _sessionBytesRef = null
+export function closeEditSession(): Promise<void> {
+  const next = _lifecycleQueue.then(async () => {
+    if (!_sessionInitPromise && _sessionBytesRef === null) return
+    _sessionInitPromise = null
+    _sessionBytesRef = null
+    _sessionPassword = null
+    await send<{ type: 'close'; id: string; ok: true }>({ type: 'close' })
+  })
+  _lifecycleQueue = next.catch(() => {})
+  return next
 }

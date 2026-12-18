@@ -1,7 +1,7 @@
 // The conversion matrix. Local pairs run in-browser; cloud pairs hit the
 // local FastAPI server (server/main.py) and show a consent banner before upload.
 
-import { pdfToImages, pdfToText, pdfToMarkdown, pdfToExcel, pdfToPowerPoint, pdfToWord, imagesToPdf, imageToImage } from './local'
+import { pdfToImages, pdfToText, pdfToMarkdown, pdfToExcel, pdfToPowerPoint, pdfToWord, pdfToSearchable, imagesToPdf, imageToImage } from './local'
 import { cloudOffice2Pdf, cloudTranslatePdf } from './cloud'
 
 export type FormatId = 'pdf' | 'png' | 'jpg' | 'webp' | 'txt' | 'docx' | 'xlsx' | 'pptx'
@@ -63,6 +63,9 @@ export const CONVERTERS: Converter[] = [
   { id: 'pdf2txt', label: 'PDF → Text (.txt)', kind: 'local', source: 'pdf',
     options: ['ocrLanguage'], run: pdfToText,
     note: 'Extracts text (OCR for scanned pages — may take a moment).' },
+  { id: 'pdf2searchable', label: 'Make PDF Searchable', kind: 'local', source: 'pdf',
+    options: ['ocrLanguage'], run: pdfToSearchable,
+    note: 'Embeds an invisible selectable OCR text layer under scanned pages — 100% local.' },
 
   // ── From image files (local) ──
   { id: 'img2pdf', label: 'Images → PDF', kind: 'local', source: 'images', multi: true,

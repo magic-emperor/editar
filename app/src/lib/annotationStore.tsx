@@ -27,8 +27,9 @@ interface AnnotationStoreCtx {
   removeAnnotation:  (id: string) => void
   setActiveTool:     (t: AnnotateTool) => void
   setHighlightColor: (c: string) => void
-  loadForDoc:        (docId: string) => void
-  clearAnnotations:  () => void
+  loadForDoc:           (docId: string) => void
+  clearDocAnnotations:  () => void
+  clearAnnotations:     () => void
 }
 
 // ─── Context ──────────────────────────────────────────────────────────────────
@@ -89,6 +90,11 @@ export function AnnotationStoreProvider({ children }: { children: ReactNode }) {
     setAnnotations(loadAnnotations(docId))
   }, [])
 
+  const clearDocAnnotations = useCallback(() => {
+    setAnnotations([])
+    if (currentDocId) saveAnnotations(currentDocId, [])
+  }, [currentDocId])
+
   const clearAnnotations = useCallback(() => {
     setAnnotations([])
     setCurrentDocId(null)
@@ -99,7 +105,7 @@ export function AnnotationStoreProvider({ children }: { children: ReactNode }) {
     <Ctx.Provider value={{
       annotations, activeTool, highlightColor,
       addAnnotation, updateAnnotation, removeAnnotation,
-      setActiveTool, setHighlightColor, loadForDoc, clearAnnotations,
+      setActiveTool, setHighlightColor, loadForDoc, clearDocAnnotations, clearAnnotations,
     }}>
       {children}
     </Ctx.Provider>

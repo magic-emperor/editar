@@ -5,15 +5,42 @@
   right:         1.1rem;
   z-index:       30;
   display:       flex;
-  align-items:   center;
-  gap:           0.4rem;
-  width:         340px;
+  flex-direction: column;
+  gap:           0.35rem;
+  width:         365px;
   max-width:     calc(100% - 2.2rem);
-  padding:       0.4rem 0.5rem;
+  padding:       0.45rem 0.5rem;
   background:    var(--paper-card);
   border:        1px solid var(--hairline);
   border-radius: var(--radius-card, 10px);
   box-shadow:    var(--shadow-pop, 0 4px 16px rgba(26,22,18,.16));
+}
+
+.row,
+.replaceRow {
+  display:       flex;
+  align-items:   center;
+  gap:           0.35rem;
+}
+
+.actionBtn {
+  padding:       0.32rem 0.55rem;
+  border:        1px solid var(--hairline);
+  border-radius: var(--radius-control);
+  background:    var(--paper-bg);
+  color:         var(--ink);
+  font-size:     0.78rem;
+  font-weight:   600;
+  cursor:        pointer;
+  white-space:   nowrap;
+}
+.actionBtn:hover:not(:disabled) { background: var(--paper-sunken); }
+.actionBtn:disabled { opacity: 0.4; cursor: default; }
+
+.status {
+  font-size: 0.74rem;
+  color:     #15803d;
+  padding:   0 2px;
 }
 
 .input {

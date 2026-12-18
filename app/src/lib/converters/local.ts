@@ -2,7 +2,7 @@
 import { convertToImages, runOp } from '../pdfEngine'
 import { loadPageTextLayer } from '../textLayer'
 import { extractNativeText } from '../textExtract'
-import { ocrPageParagraphs } from '../ocr'
+import { ocrPage, ocrPageParagraphs } from '../ocr'
 import { cloudPdf2Docx } from './cloud'
 import type { TextItem } from '../types'
 import type { ConvertInput, ConvertOptions, ConvertResult } from './registry'
@@ -255,6 +255,80 @@ function groupItemsIntoLines(items: TextItem[]): TextItem[][] {
   }
   if (cur.length > 0) lines.push(cur.sort((a, b) => a.x - b.x))
   return lines
+}
+
+// ── PDF → Searchable PDF (embeds invisible OCR text layer under scanned pages) ──
+export async function pdfToSearchable(input: ConvertInput, opts: ConvertOptions): Promise<ConvertResult> {
+  const { docId, bytes, name, pageCount } = input.pdf!
+  const { PDFDocument, StandardFonts } = await import('pdf-lib')
+
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true })
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const pages = doc.getPages()
+
+  let totalNative = 0
+  let totalOcr = 0
+
+  for (let i = 0; i < pageCount; i++) {
+    opts.onProgress?.(i, pageCount, `Scanning page ${i + 1} of ${pageCount}…`)
+    const page = pages[i]
+    if (!page) continue
+    const native = await extractNativeText(docId, bytes, i)
+    const nativeCount = native.items.length
+    totalNative += nativeCount
+
+    // Skip OCR only on pure digital pages without raster images
+    if (nativeCount >= 15 && !native.hasImage) {
+      opts.onProgress?.(i + 1, pageCount, `Page ${i + 1}: already contains ${nativeCount} searchable native text runs`)
+      continue
+    }
+
+    const ocrLayer = await ocrPage(docId, i)
+    const pageH = page.getHeight()
+    let embeddedHere = 0
+    for (const item of ocrLayer.items) {
+      const txt = item.str.trim()
+      if (!txt) continue
+      const cx = item.x + item.w * 0.5
+      const cy = item.y + item.h * 0.5
+      const alreadyNative = native.items.some(
+        n => !n.rotated && cx >= n.x - 2 && cx <= n.x + n.w + 2 && cy >= n.y - 2 && cy <= n.y + n.h + 2,
+      )
+      if (alreadyNative) continue
+
+      const fontSize = Math.max(5, Math.min(48, item.h * 0.85))
+      const yPdf = Math.max(2, pageH - item.baseline)
+      try {
+        page.drawText(txt, {
+          x: item.x,
+          y: yPdf,
+          size: fontSize,
+          font,
+          opacity: 0,
+        })
+        embeddedHere++
+      } catch {
+        // Ignore characters unsupported by Helvetica WinAnsi encoding
+      }
+    }
+    totalOcr += embeddedHere
+    opts.onProgress?.(
+      i + 1,
+      pageCount,
+      embeddedHere > 0
+        ? `Page ${i + 1}: embedded ${embeddedHere} invisible searchable OCR words`
+        : `Page ${i + 1}: ${nativeCount} native runs verified`,
+    )
+  }
+  opts.onProgress?.(
+    pageCount,
+    pageCount,
+    `Ready — ${totalOcr} new OCR words embedded (${totalNative} native text runs already present)`,
+  )
+  const out = (await doc.save()).slice()
+  return {
+    files: [{ name: name.replace(/\.pdf$/i, '') + '-searchable.pdf', bytes: out, mime: 'application/pdf' }],
+  }
 }
 
 // ── Image ↔ image (PNG/JPG/WebP) ──

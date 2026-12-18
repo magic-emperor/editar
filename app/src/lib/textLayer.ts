@@ -11,8 +11,6 @@ import type { PageTextLayer, TextItem } from './types'
 
 export type TextLayerStatus = 'loading' | 'ocr' | 'ready' | 'none'
 
-const HYBRID_NATIVE_CHAR_CAP = 600
-
 function overlapsAnyRect(
   it: TextItem,
   rects: { left: number; top: number; right: number; bottom: number }[],
@@ -57,20 +55,22 @@ export function loadPageTextLayer(
 
   const task = (async (): Promise<PageTextLayer> => {
     const native = await extractNativeText(docId, bytes, pageIndex)
-    const isHybridImagePage = Boolean(native.hasImage && (native.nativeChars ?? 0) < HYBRID_NATIVE_CHAR_CAP)
+    const isHybridImagePage = Boolean(native.hasImage)
     if (native.source === 'native' && !isHybridImagePage) {
       cache.set(k, native)
       return native
     }
-    // Image-only or hybrid image+edits page → run OCR so image text remains selectable.
+    // Image-only or hybrid image+text page → run OCR so embedded letterhead/logo images are also editable.
     onOcrStart?.()
     const ocr = await ocrPage(docId, pageIndex)
-    const nativeRects = native.items.map(n => ({
-      left: n.x,
-      top: n.y,
-      right: n.x + n.w,
-      bottom: n.y + n.h,
-    }))
+    const nativeRects = native.items
+      .filter(n => !n.rotated)
+      .map(n => ({
+        left: n.x,
+        top: n.y,
+        right: n.x + n.w,
+        bottom: n.y + n.h,
+      }))
     const ocrOnly = native.source === 'native'
       ? ocr.items.filter(o => !overlapsAnyRect(o, nativeRects))
       : ocr.items
@@ -92,6 +92,36 @@ export function loadPageTextLayer(
 
   inflight.set(k, task)
   return task
+}
+
+/** Force-scan a page with OCR (e.g. for outlined vector logos where hasImage is false) and cache non-overlapping regions. */
+export async function forceScanPageOcr(
+  docId: string,
+  bytes: Uint8Array,
+  pageIndex: number,
+  onOcrStart?: () => void,
+): Promise<PageTextLayer> {
+  const k = key(docId, pageIndex)
+  onOcrStart?.()
+  const native = await extractNativeText(docId, bytes, pageIndex)
+  const ocr = await ocrPage(docId, pageIndex)
+  const nativeRects = native.items
+    .filter(n => !n.rotated)
+    .map(n => ({ left: n.x, top: n.y, right: n.x + n.w, bottom: n.y + n.h }))
+  const ocrOnly = native.source === 'native'
+    ? ocr.items.filter(o => !overlapsAnyRect(o, nativeRects))
+    : ocr.items
+  const combinedItems = native.source === 'native' ? [...native.items, ...ocrOnly] : ocrOnly
+  const layer: PageTextLayer = {
+    items: combinedItems,
+    source: ocrOnly.length > 0 ? 'ocr' : native.source,
+    pageWidth: ocr.pageWidth || native.pageWidth,
+    pageHeight: ocr.pageHeight || native.pageHeight,
+    hasImage: native.hasImage,
+    nativeChars: native.nativeChars,
+  }
+  cache.set(k, layer)
+  return layer
 }
 
 /** All cached text across the document, in page order — used by find-in-page. */

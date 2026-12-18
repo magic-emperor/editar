@@ -1,4 +1,6 @@
 .btn {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
@@ -13,17 +15,34 @@
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color 150ms ease, background 150ms ease, color 150ms ease, transform 120ms ease;
+  transition: border-color 180ms ease, background 220ms ease, color 180ms ease, transform 140ms ease, box-shadow 220ms ease;
+}
+
+.btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(circle at center, var(--accent-soft) 0%, transparent 72%);
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity 280ms ease, transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
 }
 
 .btn:hover {
   border-color: var(--accent);
   color: var(--ink);
   background: var(--accent-soft);
+  box-shadow: 0 2px 10px rgba(153, 61, 49, 0.14);
+}
+.btn:hover::after {
+  opacity: 1;
+  transform: scale(1.2);
 }
 
 .btn:active {
-  transform: scale(0.97);
+  transform: scale(0.94);
 }
 
 .compact {
@@ -37,4 +56,21 @@
   align-items: center;
   justify-content: center;
   color: var(--accent);
+  animation: themeIconPop 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn:hover .icon {
+  transform: rotate(-14deg) scale(1.12);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes themeIconPop {
+  0% {
+    opacity: 0;
+    transform: rotate(-90deg) scale(0.5);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
 }
