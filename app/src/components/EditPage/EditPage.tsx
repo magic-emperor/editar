@@ -1,10 +1,11 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
+import { PDFDocument } from 'pdf-lib'
 import { openDocument, closeDocument, runOp, splitDocument } from '../../lib/pdfEngine'
 import type { PageSize } from '../../lib/pdfEngine'
 import { unlockPdfDocument } from '../../lib/pageActions'
 import { useFileStore } from '../../lib/fileStore'
 import { useLeaveGuard } from '../../lib/useLeaveGuard'
-import type { WatermarkPos } from '../../lib/pdfOps'
+import type { WatermarkPos, PageNumberPos, PageNumberStyle } from '../../lib/pdfOps'
 import { dl, fmtSize, previewKind } from '../../lib/resultPreview'
 import { zipFiles } from '../../lib/zip'
 import { PagePreview } from './PagePreview'
@@ -33,10 +34,59 @@ function parsePageRanges(input: string, count: number): number[] {
   return Array.from(pages).sort((a, b) => a - b)
 }
 
+function findOutOfRangePages(input: string, count: number): number[] {
+  if (!input.trim() || count <= 0) return []
+  const bad = new Set<number>()
+  for (const part of input.split(',')) {
+    const m = part.trim().match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/)
+    if (!m) continue
+    const from = parseInt(m[1], 10)
+    const to   = m[2] ? parseInt(m[2], 10) : from
+    if (from < 1 || from > count) bad.add(from)
+    if (to < 1 || to > count) bad.add(to)
+  }
+  return Array.from(bad).sort((a, b) => a - b)
+}
+
+function formatOutOfRangeError(bad: number[], count: number): string {
+  const unit = count === 1 ? 'page' : 'pages'
+  return bad.length === 1
+    ? `Page ${bad[0]} doesn't exist — this PDF only has ${count} ${unit}.`
+    : `Pages ${bad.join(', ')} don't exist — this PDF only has ${count} ${unit}.`
+}
+
+function formatPageList(zeroBasedIndices: number[]): string {
+  if (zeroBasedIndices.length === 0) return ''
+  const sorted = Array.from(new Set(zeroBasedIndices)).sort((a, b) => a - b).map(n => n + 1)
+  const parts: string[] = []
+  let start = sorted[0]
+  let end = sorted[0]
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === end + 1) {
+      end = sorted[i]
+    } else {
+      parts.push(end - start >= 2 ? `${start}-${end}` : start === end ? `${start}` : `${start}, ${end}`)
+      start = sorted[i]
+      end = sorted[i]
+    }
+  }
+  parts.push(end - start >= 2 ? `${start}-${end}` : start === end ? `${start}` : `${start}, ${end}`)
+  return parts.join(', ')
+}
+
 function parseSplitIndices(input: string, pageCount: number): number[] {
   return input.trim()
     ? input.split(',').map(s => parseInt(s.trim(), 10) - 1).filter(n => n >= 0 && n < pageCount - 1)
     : []
+}
+
+function parseReorderInput(input: string, count: number): number[] {
+  const fallback = Array.from({ length: count }, (_, i) => i)
+  if (!input.trim() || count <= 0) return fallback
+  const nums = input.split(',').map(s => parseInt(s.trim(), 10) - 1)
+  if (nums.length !== count || nums.some(n => !Number.isInteger(n) || n < 0 || n >= count)) return fallback
+  if (new Set(nums).size !== count) return fallback
+  return nums
 }
 
 // ── Op config ─────────────────────────────────────────────────────────────────
@@ -61,7 +111,7 @@ const OP_META: Record<OpId, { label: string; note: string; multi?: boolean }> = 
 
 // ── PdfInfo ───────────────────────────────────────────────────────────────────
 
-interface PdfInfo { name: string; bytes: Uint8Array; pageCount: number; docId: string; pageSizes: PageSize[] }
+interface PdfInfo { name: string; bytes: Uint8Array; pageCount: number; docId: string; pageSizes: PageSize[]; isEncrypted?: boolean }
 
 interface ResultFile { name: string; bytes: Uint8Array; mime: string }
 interface OpResult    { files: ResultFile[] }
@@ -131,7 +181,9 @@ export function EditPage({
   const [wmPos,       setWmPos]       = useState<WatermarkPos>('diagonal')
   const [wmOpacity,   setWmOpacity]   = useState(0.3)
   const [pnStart,     setPnStart]     = useState(1)
-  const [pnPos,       setPnPos]       = useState<'bottom-center' | 'bottom-right'>('bottom-center')
+  const [pnPos,       setPnPos]       = useState<PageNumberPos>('bottom-center')
+  const [pnSize,      setPnSize]      = useState(14)
+  const [pnStyle,     setPnStyle]     = useState<PageNumberStyle>('number')
   const [compressLevel, setCompressLevel] = useState<'low' | 'recommended' | 'extreme'>('recommended')
   const [removeMeta,  setRemoveMeta]  = useState(true)
   const [cropMargins, setCropMargins] = useState({ top: 24, right: 24, bottom: 24, left: 24 })
@@ -170,9 +222,16 @@ export function EditPage({
     let cancelled = false
     setLoading(true)
     openDocument(initialPdf.bytes)
-      .then(({ docId, pageCount, pageSizes }) => {
+      .then(async ({ docId, pageCount, pageSizes }) => {
         if (cancelled) { closeDocument(docId); return }
-        setPdfs([{ name: initialPdf.name, bytes: initialPdf.bytes, pageCount, docId, pageSizes }])
+        let isEncrypted = false
+        if (opId === 'unlock') {
+          isEncrypted = await PDFDocument.load(initialPdf.bytes, { ignoreEncryption: true })
+            .then(d => d.isEncrypted)
+            .catch(() => false)
+        }
+        if (cancelled) { closeDocument(docId); return }
+        setPdfs([{ name: initialPdf.name, bytes: initialPdf.bytes, pageCount, docId, pageSizes, isEncrypted }])
       })
       .catch(() => {})
       .finally(() => { if (!cancelled) setLoading(false) })
@@ -200,10 +259,13 @@ export function EditPage({
         const bytes = new Uint8Array(await f.arrayBuffer())
         try {
           const { docId, pageCount, pageSizes } = await openDocument(bytes)
-          return { name: f.name, bytes, pageCount, docId, pageSizes }
+          const isEncrypted = opId === 'unlock'
+            ? await PDFDocument.load(bytes, { ignoreEncryption: true }).then(d => d.isEncrypted).catch(() => false)
+            : false
+          return { name: f.name, bytes, pageCount, docId, pageSizes, isEncrypted }
         } catch (err) {
           if (opId === 'unlock') {
-            return { name: f.name, bytes, pageCount: 0, docId: '', pageSizes: [] }
+            return { name: f.name, bytes, pageCount: 0, docId: '', pageSizes: [], isEncrypted: true }
           }
           throw err
         }
@@ -265,7 +327,7 @@ export function EditPage({
     opId,
     files: pdfs.map(p => `${p.name}:${p.bytes.length}`),
     pageRange, newOrder, rotateAngle, rotatePages,
-    wmText, wmPos, wmOpacity, pnStart, pnPos,
+    wmText, wmPos, wmOpacity, pnStart, pnPos, pnSize, pnStyle,
     compressLevel, removeMeta,
     cropMargins, batesPrefix, batesDigits, batesHeader, batesFooter, batesPos, unlockPassword,
   })
@@ -297,34 +359,56 @@ export function EditPage({
         publishResult([{ name: 'merged.pdf', bytes: merged, mime: 'application/pdf' }])
 
       } else if (opId === 'split') {
+        const bad = findOutOfRangePages(pageRange, pc)
+        if (bad.length) { setRunErr(formatOutOfRangeError(bad, pc)); return }
         const indices = parseSplitIndices(pageRange, pc)
-        if (!indices.length) { setRunErr('Enter at least one split point (e.g. "3" to split after page 3).'); return }
+        if (!indices.length) {
+          setRunErr(pc <= 1
+            ? 'Cannot split a 1-page PDF — a split needs at least 2 pages.'
+            : `Enter at least one split point between 1 and ${pc - 1} (e.g. "1" to split after page 1).`)
+          return
+        }
         log(`Splitting at indices: ${indices.join(', ')}`)
         const parts = await splitDocument(firstPdf!.bytes, indices)
         log(`Done — ${parts.length} file(s) ready`)
         publishResult(parts.map((p, i) => ({ name: `${stem}-part${i + 1}.pdf`, bytes: p, mime: 'application/pdf' })))
 
       } else if (opId === 'extract') {
+        const bad = findOutOfRangePages(pageRange, pc)
+        if (bad.length) { setRunErr(formatOutOfRangeError(bad, pc)); return }
         const pages = parsePageRanges(pageRange, pc)
-        if (!pages.length) { setRunErr(`Enter a page range (e.g. "1-3, 5"). The PDF has ${pc} pages.`); return }
+        if (!pages.length) { setRunErr(`Select pages by clicking thumbnails or typing e.g. "1-3, 5" (this PDF has ${pc} pages).`); return }
         log(`Extracting pages: ${pages.map(p => p + 1).join(', ')}`)
         const res = await runOp({ op: 'extract', file: firstPdf!.bytes, pages })
         log(`Done — ${fmtSize(res.length)}`)
         publishResult([{ name: `${stem}-extracted.pdf`, bytes: res, mime: 'application/pdf' }])
 
       } else if (opId === 'remove') {
+        const bad = findOutOfRangePages(pageRange, pc)
+        if (bad.length) { setRunErr(formatOutOfRangeError(bad, pc)); return }
         const pages = parsePageRanges(pageRange, pc)
-        if (!pages.length) { setRunErr(`Enter pages to remove (e.g. "2, 4-6"). The PDF has ${pc} pages.`); return }
+        if (!pages.length) { setRunErr(`Select pages by clicking thumbnails or typing e.g. "2, 4-6" (this PDF has ${pc} pages).`); return }
+        if (pages.length >= pc) {
+          setRunErr("You can't remove all pages. Leave at least one page.")
+          return
+        }
         log(`Removing pages: ${pages.map(p => p + 1).join(', ')}`)
         const res = await runOp({ op: 'remove', file: firstPdf!.bytes, pages })
         log(`Done — ${fmtSize(res.length)}`)
         publishResult([{ name: `${stem}-removed.pdf`, bytes: res, mime: 'application/pdf' }])
 
       } else if (opId === 'reorder') {
-        const order = newOrder.split(',').map(s => parseInt(s.trim(), 10) - 1)
-        if (order.length !== pc || order.some(n => n < 0 || n >= pc)) {
-          setRunErr(`Enter all ${pc} page numbers in new order, e.g. "2, 1, 3" to swap pages 1 and 2.`); return
+        const rawOrder = newOrder.trim()
+          ? newOrder.split(',').map(s => parseInt(s.trim(), 10) - 1)
+          : Array.from({ length: pc }, (_, i) => i)
+        const outOfRange = rawOrder.filter(n => Number.isInteger(n) && (n < 0 || n >= pc)).map(n => n + 1)
+        if (outOfRange.length) {
+          setRunErr(formatOutOfRangeError(outOfRange, pc)); return
         }
+        if (rawOrder.length !== pc || rawOrder.some(n => !Number.isInteger(n) || n < 0 || n >= pc) || new Set(rawOrder).size !== pc) {
+          setRunErr(`Drag thumbnails to reorder, or enter all ${pc} unique page numbers (1–${pc}).`); return
+        }
+        const order = rawOrder
         log(`Reordering to: ${order.map(n => n + 1).join(', ')}`)
         const res = await runOp({ op: 'reorder', file: firstPdf!.bytes, newOrder: order })
         log(`Done — ${fmtSize(res.length)}`)
@@ -332,10 +416,14 @@ export function EditPage({
 
       } else if (opId === 'rotate') {
         let bytes = firstPdf!.bytes
+        if (rotatePages !== 'all') {
+          const bad = findOutOfRangePages(rotatePages, pc)
+          if (bad.length) { setRunErr(formatOutOfRangeError(bad, pc)); return }
+        }
         const pagesToRotate = rotatePages === 'all'
           ? Array.from({ length: pc }, (_, i) => i)
           : parsePageRanges(rotatePages, pc)
-        if (!pagesToRotate.length) { setRunErr('Specify which pages to rotate.'); return }
+        if (!pagesToRotate.length) { setRunErr('Click thumbnails or enter page numbers to rotate.'); return }
         log(`Rotating ${pagesToRotate.length === pc ? 'all' : pagesToRotate.length} page(s) by ${rotateAngle}°`)
         for (const idx of pagesToRotate) {
           bytes = await runOp({ op: 'rotate', file: bytes, pageIndex: idx, rotateDegrees: rotateAngle })
@@ -369,8 +457,15 @@ export function EditPage({
         publishResult([{ name: `${stem}-watermarked.pdf`, bytes: res, mime: 'application/pdf' }])
 
       } else if (opId === 'pageNumbers') {
-        log(`Adding page numbers starting at ${pnStart}, position: ${pnPos}`)
-        const res = await runOp({ op: 'pageNumbers', file: firstPdf!.bytes, startAt: pnStart, position: pnPos })
+        log(`Adding page numbers (${pnStyle}, ${pnSize}pt) starting at ${pnStart}, position: ${pnPos}`)
+        const res = await runOp({
+          op: 'pageNumbers',
+          file: firstPdf!.bytes,
+          startAt: pnStart,
+          position: pnPos,
+          size: pnSize,
+          style: pnStyle,
+        })
         log(`Done — ${fmtSize(res.length)}`)
         publishResult([{ name: `${stem}-numbered.pdf`, bytes: res, mime: 'application/pdf' }])
 
@@ -381,6 +476,10 @@ export function EditPage({
         publishResult([{ name: `${stem}-flattened.pdf`, bytes: res, mime: 'application/pdf' }])
 
       } else if (opId === 'crop') {
+        if (pageRange.trim()) {
+          const bad = findOutOfRangePages(pageRange, pc)
+          if (bad.length) { setRunErr(formatOutOfRangeError(bad, pc)); return }
+        }
         const pages = pageRange.trim() ? parsePageRanges(pageRange, pc) : undefined
         log(`Cropping margins (T:${cropMargins.top}, R:${cropMargins.right}, B:${cropMargins.bottom}, L:${cropMargins.left} pt)`)
         const res = await runOp({ op: 'crop', file: firstPdf!.bytes, margins: cropMargins, pages })
@@ -403,6 +502,13 @@ export function EditPage({
         publishResult([{ name: `${stem}-bates.pdf`, bytes: res, mime: 'application/pdf' }])
 
       } else if (opId === 'unlock') {
+        const encrypted = await PDFDocument.load(firstPdf!.bytes, { ignoreEncryption: true })
+          .then(d => d.isEncrypted)
+          .catch(() => firstPdf!.isEncrypted ?? true)
+        if (!encrypted) {
+          setRunErr('This PDF has no password protection — it is already unlocked.')
+          return
+        }
         log('Decrypting PDF locally…')
         const res = await unlockPdfDocument(firstPdf!.bytes, unlockPassword)
         log(`Done — ${fmtSize(res.length)}`)
@@ -674,6 +780,48 @@ export function EditPage({
               pageSizes={firstPdf!.pageSizes}
               badge={gridBadge}
               splitAfter={splitAfterSet}
+              onPageClick={
+                opId === 'extract' || opId === 'remove' || opId === 'crop'
+                  ? (idx) => {
+                      const next = new Set(parsePageRanges(pageRange, pc))
+                      if (next.has(idx)) next.delete(idx)
+                      else next.add(idx)
+                      setPageRange(formatPageList(Array.from(next)))
+                    }
+                  : opId === 'split'
+                    ? (idx) => {
+                        if (idx >= pc - 1) return
+                        const next = new Set(parseSplitIndices(pageRange, pc))
+                        if (next.has(idx)) next.delete(idx)
+                        else next.add(idx)
+                        setPageRange(Array.from(next).sort((a, b) => a - b).map(n => n + 1).join(', '))
+                      }
+                    : opId === 'rotate'
+                      ? (idx) => {
+                          const base = rotatePages === 'all' ? [] : parsePageRanges(rotatePages, pc)
+                          const next = new Set(base)
+                          if (next.has(idx)) next.delete(idx)
+                          else next.add(idx)
+                          const formatted = formatPageList(Array.from(next))
+                          setRotatePages(formatted)
+                        }
+                      : undefined
+              }
+              pageOrder={opId === 'reorder' ? parseReorderInput(newOrder, pc) : undefined}
+              onReorderPages={
+                opId === 'reorder'
+                  ? (nextOrder) => setNewOrder(nextOrder.map(i => i + 1).join(', '))
+                  : undefined
+              }
+              hintText={
+                opId === 'reorder'
+                  ? 'Drag cards or use arrows to reorder'
+                  : opId === 'extract' || opId === 'remove' || opId === 'crop' || opId === 'rotate'
+                    ? 'Click any page to select'
+                    : opId === 'split'
+                      ? 'Click page to toggle split cut'
+                      : undefined
+              }
             />
           )}
         </section>
@@ -681,40 +829,61 @@ export function EditPage({
         {/* ── Options + run column ── */}
         <section className={`${styles.col} ${styles.colNarrow}`}>
           {/* ── Operation-specific options ── */}
-          {(opId === 'split') && (
-            <div className={styles.optBox}>
-              <h2 className={styles.secLabel}>Split after page</h2>
-              <input
-                className={styles.textInput}
-                placeholder={`e.g. "3, 7" — splits after page 3 and 7${firstPdf ? ` (${firstPdf.pageCount} pages)` : ''}`}
-                value={pageRange}
-                onChange={e => setPageRange(e.target.value)}
-              />
-              <p className={styles.optHint}>Enter comma-separated page numbers. "3" creates two files: pages 1–3 and 4–end.</p>
-            </div>
-          )}
+          {(opId === 'split') && (() => {
+            const bad = findOutOfRangePages(pageRange, pc)
+            return (
+              <div className={styles.optBox}>
+                <h2 className={styles.secLabel}>Split after page</h2>
+                <input
+                  className={styles.textInput}
+                  placeholder={`e.g. "3, 7" or click thumbnails${firstPdf ? ` (${firstPdf.pageCount} pages)` : ''}`}
+                  value={pageRange}
+                  onChange={e => setPageRange(e.target.value)}
+                />
+                {bad.length > 0 && pc > 0 ? (
+                  <p className={styles.optHint} style={{ color: '#dc2626', fontWeight: 500 }}>
+                    {formatOutOfRangeError(bad, pc)}
+                  </p>
+                ) : (
+                  <p className={styles.optHint}>Click thumbnails on the left or enter split points. &quot;3&quot; creates pages 1–3 and 4–end.</p>
+                )}
+              </div>
+            )
+          })()}
 
           {(opId === 'extract' || opId === 'remove') && (() => {
+            const bad = findOutOfRangePages(pageRange, pc)
             const sel = parsePageRanges(pageRange, pc)
             const selLabels = sel.map(n => n + 1).join(', ')
+            const removesAll = opId === 'remove' && pc > 0 && sel.length >= pc
             return (
               <div className={styles.optBox}>
                 <h2 className={styles.secLabel}>{opId === 'extract' ? 'Pages to extract (keep only these)' : 'Pages to remove (delete these)'}</h2>
                 <input
                   className={styles.textInput}
-                  placeholder={`e.g. "1-3, 5, 8-10"${firstPdf ? ` (${firstPdf.pageCount} pages total)` : ''}`}
+                  placeholder={`e.g. "1-3, 5" or click thumbnails${firstPdf ? ` (${firstPdf.pageCount} pages)` : ''}`}
                   value={pageRange}
                   onChange={e => setPageRange(e.target.value)}
                 />
-                <p className={styles.optHint}>
-                  {opId === 'extract'
-                    ? (sel.length > 0 && pc > 0
-                        ? `Keeps ONLY page(s) ${selLabels} → output has ${sel.length} of ${pc} pages.`
-                        : 'Difference: Extract keeps ONLY the pages you list and discards all others.')
-                    : (sel.length > 0 && pc > 0
-                        ? `Deletes page(s) ${selLabels} → output keeps ${Math.max(0, pc - sel.length)} of ${pc} pages.`
-                        : 'Difference: Remove deletes the pages you list and keeps all remaining pages.')}
-                </p>
+                {bad.length > 0 && pc > 0 ? (
+                  <p className={styles.optHint} style={{ color: '#dc2626', fontWeight: 500 }}>
+                    {formatOutOfRangeError(bad, pc)}
+                  </p>
+                ) : removesAll ? (
+                  <p className={styles.optHint} style={{ color: '#dc2626', fontWeight: 500 }}>
+                    You can&apos;t remove all pages. Leave at least one page.
+                  </p>
+                ) : (
+                  <p className={styles.optHint}>
+                    {opId === 'extract'
+                      ? (sel.length > 0 && pc > 0
+                          ? `Keeps ONLY page(s) ${selLabels} → output has ${sel.length} of ${pc} pages.`
+                          : 'Click page thumbnails on the left or type ranges (e.g. 1-3, 5).')
+                      : (sel.length > 0 && pc > 0
+                          ? `Deletes page(s) ${selLabels} → output keeps ${Math.max(0, pc - sel.length)} of ${pc} pages.`
+                          : 'Click page thumbnails on the left to mark pages for deletion.')}
+                  </p>
+                )}
               </div>
             )
           })()}
@@ -724,12 +893,12 @@ export function EditPage({
               <h2 className={styles.secLabel}>New page order</h2>
               <input
                 className={styles.textInput}
-                placeholder={firstPdf ? `e.g. "${Array.from({length: firstPdf.pageCount}, (_, i) => i + 1).reverse().join(', ')}" to reverse` : 'Enter all page numbers in new order'}
+                placeholder={firstPdf ? `e.g. "${Array.from({length: firstPdf.pageCount}, (_, i) => i + 1).reverse().join(', ')}" to reverse` : 'Drag thumbnails or enter order'}
                 value={newOrder}
                 onChange={e => setNewOrder(e.target.value)}
               />
               <p className={styles.optHint}>
-                {firstPdf ? `Enter all ${firstPdf.pageCount} page numbers in your desired order, comma-separated.` : 'Enter all page numbers in new order.'}
+                {firstPdf ? `Drag page thumbnails on the left (or use ←/→) — order updates live for all ${firstPdf.pageCount} pages.` : 'Drag thumbnails or enter all page numbers in new order.'}
               </p>
             </div>
           )}
@@ -808,19 +977,51 @@ export function EditPage({
                 <input
                   className={styles.textInput}
                   type="number" min={1} value={pnStart}
-                  onChange={e => setPnStart(Math.max(1, parseInt(e.target.value) || 1))}
+                  onChange={e => setPnStart(Math.max(1, parseInt(e.target.value, 10) || 1))}
                   style={{ width: 80 }}
                 />
               </div>
               <div className={styles.optRow}>
-                <span className={styles.optLabel}>Position</span>
+                <span className={styles.optLabel}>Style</span>
                 <div className={styles.pills}>
-                  <button className={`${styles.pill} ${pnPos === 'bottom-center' ? styles.pillOn : ''}`} onClick={() => setPnPos('bottom-center')}>Bottom centre</button>
-                  <button className={`${styles.pill} ${pnPos === 'bottom-right'  ? styles.pillOn : ''}`} onClick={() => setPnPos('bottom-right')}>Bottom right</button>
+                  <button type="button" className={`${styles.pill} ${pnStyle === 'number' ? styles.pillOn : ''}`} onClick={() => setPnStyle('number')}>1, 2, 3</button>
+                  <button type="button" className={`${styles.pill} ${pnStyle === 'page_of_total' ? styles.pillOn : ''}`} onClick={() => setPnStyle('page_of_total')}>Page 1 of N</button>
+                  <button type="button" className={`${styles.pill} ${pnStyle === 'slash_total' ? styles.pillOn : ''}`} onClick={() => setPnStyle('slash_total')}>1 / N</button>
                 </div>
               </div>
+              <div className={styles.optRow}>
+                <span className={styles.optLabel}>Size</span>
+                <div className={styles.pills}>
+                  {[
+                    { label: '10pt', size: 10 },
+                    { label: '14pt', size: 14 },
+                    { label: '18pt', size: 18 },
+                    { label: '24pt', size: 24 },
+                  ].map(opt => (
+                    <button
+                      key={opt.size}
+                      type="button"
+                      className={`${styles.pill} ${pnSize === opt.size ? styles.pillOn : ''}`}
+                      onClick={() => setPnSize(opt.size)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className={styles.optRow}>
+                <span className={styles.optLabel}>Position</span>
+                <select className={styles.select} value={pnPos} onChange={e => setPnPos(e.target.value as PageNumberPos)}>
+                  <option value="bottom-center">Bottom centre</option>
+                  <option value="bottom-right">Bottom right</option>
+                  <option value="bottom-left">Bottom left</option>
+                  <option value="top-center">Top centre</option>
+                  <option value="top-right">Top right</option>
+                  <option value="top-left">Top left</option>
+                </select>
+              </div>
               <p className={styles.optHint}>
-                Stamps sequential page numbers ({pnStart}, {pnStart + 1}…) into the bottom margin of each page; preview switches to the numbered PDF right after completion.
+                Stamps readable {pnSize}pt numbers ({pnStyle === 'page_of_total' ? `Page ${pnStart} of N` : pnStyle === 'slash_total' ? `${pnStart} / N` : `${pnStart}, ${pnStart + 1}…`}) onto every page; preview updates on completion.
               </p>
             </div>
           )}
@@ -926,6 +1127,11 @@ export function EditPage({
           {opId === 'unlock' && (
             <div className={styles.optBox}>
               <h2 className={styles.secLabel}>PDF Password</h2>
+              {firstPdf && firstPdf.isEncrypted === false && (
+                <p className={styles.optHint} style={{ color: '#b45309', fontWeight: 500, marginBottom: 8 }}>
+                  This PDF has no password protection — it is already unlocked.
+                </p>
+              )}
               <input
                 type="password"
                 className={styles.textInput}

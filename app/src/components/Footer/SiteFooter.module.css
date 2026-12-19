@@ -129,6 +129,10 @@
   animation-delay: -2.25s;
 }
 
+.makerPill:nth-child(3) .pillBeam::before {
+  animation-delay: -1.5s;
+}
+
 @keyframes beamOrbit {
   to { transform: translate(-50%, -50%) rotate(360deg); }
 }

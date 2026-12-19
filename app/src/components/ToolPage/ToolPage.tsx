@@ -65,7 +65,8 @@ interface UploadedImage {
   url:  string
 }
 
-type ServerStatus = 'checking' | 'ok' | 'offline'
+type ServerStatus = 'checking' | 'waking' | 'ok' | 'offline'
+const IS_LOCAL_SERVER = /localhost|127\.0\.0\.1/i.test(DEFAULT_SERVER)
 
 export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => void }) {
   const conv = CONVERTERS.find(c => c.id === toolId) ?? null
@@ -96,6 +97,7 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
 
   // ── Run state ──
   const [running,   setRunning]    = useState(false)
+  const [progress,  setProgress]   = useState<{ pct: number; label: string } | null>(null)
   const [logs,      setLogs]       = useState<string[]>([])
   const [result,    setResult]     = useState<ConvertResult | null>(null)
   const [lastRunSig, setLastRunSig] = useState<string | null>(null)
@@ -110,12 +112,24 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
 
   useEffect(() => {
     if (conv?.kind !== 'cloud') return
+    let failedChecks = 0
     const check = () => {
       const ctrl = new AbortController()
-      const tid  = setTimeout(() => ctrl.abort(), 2000)
+      const tid  = setTimeout(() => ctrl.abort(), 3500)
       fetch(`${DEFAULT_SERVER}/health`, { signal: ctrl.signal })
-        .then(r => setServerStatus(r.ok ? 'ok' : 'offline'))
-        .catch(() => setServerStatus('offline'))
+        .then(r => {
+          if (r.ok) {
+            failedChecks = 0
+            setServerStatus('ok')
+          } else {
+            failedChecks++
+            setServerStatus(!IS_LOCAL_SERVER && failedChecks <= 4 ? 'waking' : 'offline')
+          }
+        })
+        .catch(() => {
+          failedChecks++
+          setServerStatus(!IS_LOCAL_SERVER && failedChecks <= 4 ? 'waking' : 'offline')
+        })
         .finally(() => clearTimeout(tid))
     }
     check()
@@ -297,20 +311,26 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
   const run = async () => {
     if (!conv?.run) return
     setRunning(true); setRunError(null); setResult(null); setLastRunSig(null); setLogs([]); setPreviewIndex(null); setCustomNames({}); setCustomZipName(null)
+    setProgress({ pct: 8, label: `Starting ${conv.label}…` })
     setLogs([`[${ts()}] Initialising ${conv.label}…`])
     try {
       if (conv.options.includes('ocrLanguage')) await setOcrLanguage(ocrLang)
       const opts: ConvertOptions = {
         scale: dpi / 72, quality, format, maxDim, pageSize,
         serverUrl: DEFAULT_SERVER,
-        onProgress: (_done, _total, msg) => {
+        onProgress: (done, total, msg) => {
           setLogs(prev => [...prev, `[${ts()}] ${msg}`])
+          if (total > 0) {
+            const pct = Math.min(98, Math.max(10, Math.round((done / total) * 100)))
+            setProgress({ pct, label: msg })
+          }
         },
       }
       const input = conv.source === 'pdf'
         ? { pdf: pdfInfo! }
         : { files }
       const res = await conv.run(input, opts)
+      setProgress({ pct: 100, label: 'Complete!' })
       setLogs(prev => [...prev, `[${ts()}] ✓ Done — ${res.files.length} file(s) ready.`])
       setResult(res)
       setLastRunSig(currentSig)
@@ -324,6 +344,7 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
       setRunError(msg)
     } finally {
       setRunning(false)
+      setTimeout(() => setProgress(null), 500)
     }
   }
 
@@ -342,7 +363,7 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
   // ── Ready check ───────────────────────────────────────────────────────────
 
   const hasInput = conv?.source === 'pdf' ? !!pdfInfo : files.length > 0
-  const cloudOk  = conv?.kind !== 'cloud' || serverStatus === 'ok'
+  const cloudOk  = conv?.kind !== 'cloud' || IS_LOCAL_SERVER ? (conv?.kind !== 'cloud' || serverStatus === 'ok') : true
   const alreadyDone = !!result && lastRunSig === currentSig
   const canRun   = !running && !alreadyDone && hasInput && cloudOk && !!conv?.run
   const { requestLeave, leaveModal } = useLeaveGuard(hasInput || result !== null, onBack)
@@ -626,10 +647,14 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
             </>
           )}
 
-          {/* ── Server offline warning ── */}
-          {conv.kind === 'cloud' && serverStatus === 'offline' && (
+          {/* ── Server waking / offline notice ── */}
+          {conv.kind === 'cloud' && (serverStatus === 'waking' || serverStatus === 'checking' || serverStatus === 'offline') && (
             <div className={styles.serverWarning}>
-              Local server not running — start <code>server/start.bat</code> first.
+              {IS_LOCAL_SERVER
+                ? 'Local server not running — start server/start.bat first.'
+                : serverStatus === 'waking' || serverStatus === 'checking'
+                  ? 'Server is waking up, please wait… (you can click Convert and it will start automatically)'
+                  : 'Server is waking up, please wait… Click Convert to retry.'}
             </div>
           )}
 
@@ -797,10 +822,19 @@ export function ToolPage({ toolId, onBack }: { toolId: string; onBack: () => voi
             )}
           </button>
 
-          {/* ── Progress bar ── */}
+          {/* ── Progress bar (determinate % for OCR, Word/Excel, and multi-page conversions) ── */}
           {running && (
-            <div className={styles.progressTrack}>
-              <div className={styles.progressFill} style={{ width: '100%', animation: 'indeterminate 1.4s ease infinite' }} />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--ink-secondary)' }}>
+                <span>{progress?.label ?? 'Working…'}</span>
+                <span style={{ fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{progress?.pct ?? 10}%</span>
+              </div>
+              <div className={styles.progressTrack}>
+                <div
+                  className={styles.progressFill}
+                  style={{ width: `${progress?.pct ?? 12}%`, transition: 'width 260ms ease' }}
+                />
+              </div>
             </div>
           )}
 

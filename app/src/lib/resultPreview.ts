@@ -12,8 +12,9 @@ export function dl(bytes: Uint8Array, name: string, mime = 'application/pdf') {
 }
 
 export function fmtSize(bytes: number): string {
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB'
-  return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
+  const safe = Number.isFinite(bytes) && bytes >= 0 ? bytes : 0
+  if (safe < 1024 * 1024) return (safe / 1024).toFixed(0) + ' KB'
+  return (safe / (1024 * 1024)).toFixed(1) + ' MB'
 }
 
 export type PreviewKind = 'text' | 'image' | 'pdf' | 'none'

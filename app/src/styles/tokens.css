@@ -98,6 +98,7 @@ body {
 
 #root {
   height: 100%;
+  overflow-x: clip;
 }
 
 h1,

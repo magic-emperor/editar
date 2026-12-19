@@ -7,10 +7,14 @@ type BadgeKind = 'remove' | 'extract' | 'rotate'
 type BadgeInfo = { kind: BadgeKind; label?: string } | null
 
 interface PagePreviewProps {
-  docId:       string
-  pageSizes:   PageSize[]
-  badge?:      (pageIndex: number) => BadgeInfo
-  splitAfter?: Set<number>
+  docId:          string
+  pageSizes:      PageSize[]
+  badge?:         (pageIndex: number) => BadgeInfo
+  splitAfter?:    Set<number>
+  onPageClick?:   (pageIndex: number) => void
+  pageOrder?:     number[]
+  onReorderPages?: (nextOrder: number[]) => void
+  hintText?:      string
 }
 
 const MAX_VIEWER_W = 760
@@ -21,16 +25,30 @@ const ZOOM_STEP = 50
 interface PageSlotProps {
   docId:        string
   index:        number
+  orderPos?:    number
+  totalOrder?:  number
   size:         PageSize
   fitWidth:     number
   zoom:         number
   badgeInfo:    BadgeInfo
   isSplitAfter: boolean
   rotation:     number
+  clickable?:   boolean
+  draggable?:   boolean
+  isDragOver?:  boolean
+  onSelect?:    () => void
+  onDragStart?: () => void
+  onDragOver?:  () => void
+  onDrop?:      () => void
+  onDragEnd?:   () => void
+  onMovePos?:   (delta: -1 | 1) => void
   registerEl:   (index: number, el: HTMLDivElement | null) => void
 }
 
-function PageSlot({ docId, index, size, fitWidth, zoom, badgeInfo, isSplitAfter, rotation, registerEl }: PageSlotProps) {
+function PageSlot({
+  docId, index, orderPos, totalOrder, size, fitWidth, zoom, badgeInfo, isSplitAfter, rotation,
+  clickable, draggable, isDragOver, onSelect, onDragStart, onDragOver, onDrop, onDragEnd, onMovePos, registerEl,
+}: PageSlotProps) {
   const [ready, setReady] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const elRef     = useRef<HTMLDivElement | null>(null)
@@ -71,7 +89,27 @@ function PageSlot({ docId, index, size, fitWidth, zoom, badgeInfo, isSplitAfter,
   }, [ready, docId, index, size, fitWidth, zoom])
 
   return (
-    <div ref={setRefs} className={styles.pageSlot} data-page-index={index}>
+    <div
+      ref={setRefs}
+      className={`${styles.pageSlot} ${clickable ? styles.slotClickable : ''} ${isDragOver ? styles.slotDragOver : ''}`}
+      data-page-index={index}
+      draggable={draggable}
+      onDragStart={e => { if (!draggable) return; e.dataTransfer.effectAllowed = 'move'; onDragStart?.() }}
+      onDragOver={e => { if (!draggable) return; e.preventDefault(); onDragOver?.() }}
+      onDrop={e => { if (!draggable) return; e.preventDefault(); onDrop?.() }}
+      onDragEnd={() => onDragEnd?.()}
+      onClick={() => { if (clickable) onSelect?.() }}
+      title={draggable ? 'Drag to reorder page' : clickable ? `Click to toggle page ${index + 1}` : undefined}
+    >
+      {draggable && orderPos !== undefined && totalOrder !== undefined && (
+        <div className={styles.reorderBar} onClick={e => e.stopPropagation()}>
+          <span className={styles.dragChip}>⋮⋮ Position {orderPos + 1} (Original p.{index + 1})</span>
+          <div className={styles.reorderMoveBtns}>
+            <button type="button" className={styles.zoomBtn} disabled={orderPos === 0} onClick={() => onMovePos?.(-1)} title="Move up">↑</button>
+            <button type="button" className={styles.zoomBtn} disabled={orderPos >= totalOrder - 1} onClick={() => onMovePos?.(1)} title="Move down">↓</button>
+          </div>
+        </div>
+      )}
       <div className={styles.canvasBox}>
         <canvas
           ref={canvasRef}
@@ -93,11 +131,15 @@ function PageSlot({ docId, index, size, fitWidth, zoom, badgeInfo, isSplitAfter,
   )
 }
 
-export function PagePreview({ docId, pageSizes, badge, splitAfter }: PagePreviewProps) {
+export function PagePreview({
+  docId, pageSizes, badge, splitAfter, onPageClick, pageOrder, onReorderPages, hintText,
+}: PagePreviewProps) {
   const [pageIndex, setPageIndex] = useState(0)
   const [zoom, setZoom]           = useState(100)
   const [rotation, setRotation]   = useState(0)
   const [fitWidth, setFitWidth]   = useState(MAX_VIEWER_W)
+  const [dragPos, setDragPos]     = useState<number | null>(null)
+  const [dragOverPos, setDragOverPos] = useState<number | null>(null)
   const scrollRef  = useRef<HTMLDivElement>(null)
   const slotElsRef = useRef<Map<number, HTMLDivElement>>(new Map())
 
@@ -177,21 +219,57 @@ export function PagePreview({ docId, pageSizes, badge, splitAfter }: PagePreview
         <button className={styles.zoomBtn} onClick={() => setRotation(r => (r + 90) % 360)} title="Rotate preview 90°" aria-label="Rotate preview">↻</button>
       </div>
 
+      {hintText && <div className={styles.interactiveHint}>{hintText}</div>}
+
       <div ref={scrollRef} className={styles.canvasWrap}>
-        {pageSizes.map((size, i) => (
-          <PageSlot
-            key={i}
-            docId={docId}
-            index={i}
-            size={size}
-            fitWidth={fitWidth}
-            zoom={zoom}
-            badgeInfo={badge ? badge(i) : null}
-            isSplitAfter={splitAfter?.has(i) ?? false}
-            rotation={rotation}
-            registerEl={registerEl}
-          />
-        ))}
+        {(pageOrder && pageOrder.length === pageSizes.length ? pageOrder : pageSizes.map((_, i) => i)).map((origIdx, posIdx, arr) => {
+          const size = pageSizes[origIdx]
+          if (!size) return null
+          const isReorder = Boolean(onReorderPages)
+          const moveInOrder = (delta: -1 | 1) => {
+            if (!onReorderPages) return
+            const to = posIdx + delta
+            if (to < 0 || to >= arr.length) return
+            const next = [...arr]
+            const [item] = next.splice(posIdx, 1)
+            next.splice(to, 0, item)
+            onReorderPages(next)
+          }
+          return (
+            <PageSlot
+              key={`${origIdx}-${posIdx}`}
+              docId={docId}
+              index={origIdx}
+              orderPos={isReorder ? posIdx : undefined}
+              totalOrder={isReorder ? arr.length : undefined}
+              size={size}
+              fitWidth={fitWidth}
+              zoom={zoom}
+              badgeInfo={badge ? badge(origIdx) : null}
+              isSplitAfter={splitAfter?.has(origIdx) ?? false}
+              rotation={rotation}
+              clickable={Boolean(onPageClick)}
+              draggable={isReorder}
+              isDragOver={isReorder && dragOverPos === posIdx && dragPos !== posIdx}
+              onSelect={() => onPageClick?.(origIdx)}
+              onDragStart={() => setDragPos(posIdx)}
+              onDragOver={() => setDragOverPos(posIdx)}
+              onDrop={() => {
+                if (onReorderPages && dragPos !== null && dragPos !== posIdx) {
+                  const next = [...arr]
+                  const [item] = next.splice(dragPos, 1)
+                  next.splice(posIdx, 0, item)
+                  onReorderPages(next)
+                }
+                setDragPos(null)
+                setDragOverPos(null)
+              }}
+              onDragEnd={() => { setDragPos(null); setDragOverPos(null) }}
+              onMovePos={moveInOrder}
+              registerEl={registerEl}
+            />
+          )
+        })}
       </div>
 
       <div className={styles.nav}>

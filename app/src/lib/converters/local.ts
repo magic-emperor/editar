@@ -53,37 +53,42 @@ export async function pdfToImages(input: ConvertInput, opts: ConvertOptions): Pr
 }
 
 // ── PDF → text (.txt), native + OCR fallback per page ──
-export async function pdfToText(input: ConvertInput): Promise<ConvertResult> {
+export async function pdfToText(input: ConvertInput, opts?: ConvertOptions): Promise<ConvertResult> {
   const { docId, bytes, name, pageCount } = input.pdf!
   const chunks: string[] = []
   for (let i = 0; i < pageCount; i++) {
+    opts?.onProgress?.(i, pageCount, `Extracting text from page ${i + 1} of ${pageCount}…`)
     const layer = await loadPageTextLayer(docId, bytes, i)
     chunks.push(layer.items.map(it => it.str).join(' ').replace(/\s+/g, ' ').trim())
   }
+  opts?.onProgress?.(pageCount, pageCount, 'Finalizing text file…')
   const out = new TextEncoder().encode(chunks.join('\n\n'))
   return { files: [{ name: name.replace(/\.pdf$/i, '') + '.txt', bytes: out, mime: 'text/plain' }] }
 }
 
 // ── PDF → Markdown (.md) — one ## heading per page ──
-export async function pdfToMarkdown(input: ConvertInput): Promise<ConvertResult> {
+export async function pdfToMarkdown(input: ConvertInput, opts?: ConvertOptions): Promise<ConvertResult> {
   const { docId, bytes, name, pageCount } = input.pdf!
   const parts: string[] = []
   for (let i = 0; i < pageCount; i++) {
+    opts?.onProgress?.(i, pageCount, `Extracting Markdown from page ${i + 1} of ${pageCount}…`)
     const layer = await loadPageTextLayer(docId, bytes, i)
     const text = layer.items.map(it => it.str).join(' ').replace(/\s+/g, ' ').trim()
     parts.push(`## Page ${i + 1}\n\n${text || '*(empty page)*'}`)
   }
+  opts?.onProgress?.(pageCount, pageCount, 'Finalizing Markdown…')
   const md = parts.join('\n\n---\n\n')
   const out = new TextEncoder().encode(md)
   return { files: [{ name: name.replace(/\.pdf$/i, '') + '.md', bytes: out, mime: 'text/markdown' }] }
 }
 
 // ── PDF → Excel (.xlsx) — one worksheet per page ──
-export async function pdfToExcel(input: ConvertInput): Promise<ConvertResult> {
+export async function pdfToExcel(input: ConvertInput, opts?: ConvertOptions): Promise<ConvertResult> {
   const { docId, bytes, name, pageCount } = input.pdf!
   const XLSX = await import('xlsx')
   const wb = XLSX.utils.book_new()
   for (let i = 0; i < pageCount; i++) {
+    opts?.onProgress?.(i, pageCount, `Reading page ${i + 1} of ${pageCount}…`)
     const layer = await loadPageTextLayer(docId, bytes, i)
     const rows = layer.items
       .map(it => it.str.trim())
@@ -92,13 +97,15 @@ export async function pdfToExcel(input: ConvertInput): Promise<ConvertResult> {
     const ws = XLSX.utils.aoa_to_sheet(rows.length > 0 ? rows : [['(empty page)']])
     XLSX.utils.book_append_sheet(wb, ws, `Page ${i + 1}`)
   }
-  const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as Uint8Array
+  const raw = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as Uint8Array | ArrayBuffer | number[]
+  const out = raw instanceof Uint8Array ? raw : new Uint8Array(raw)
+  opts?.onProgress?.(pageCount, pageCount, 'Finalizing Excel workbook…')
   const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   return { files: [{ name: name.replace(/\.pdf$/i, '') + '.xlsx', bytes: out, mime: XLSX_MIME }] }
 }
 
 // ── PDF → PowerPoint (.pptx) — one slide per page ──
-export async function pdfToPowerPoint(input: ConvertInput): Promise<ConvertResult> {
+export async function pdfToPowerPoint(input: ConvertInput, opts?: ConvertOptions): Promise<ConvertResult> {
   const { docId, bytes, name, pageCount } = input.pdf!
   const mod = await import('pptxgenjs')
   const PptxGenJS = (mod as unknown as { default: typeof import('pptxgenjs') }).default ?? mod
@@ -109,12 +116,14 @@ export async function pdfToPowerPoint(input: ConvertInput): Promise<ConvertResul
     write(opts: { outputType: string }): Promise<ArrayBuffer>
   })()
   for (let i = 0; i < pageCount; i++) {
+    opts?.onProgress?.(i, pageCount, `Building slide ${i + 1} of ${pageCount}…`)
     const layer = await loadPageTextLayer(docId, bytes, i)
     const text = layer.items.map(it => it.str).join(' ').replace(/\s+/g, ' ').trim()
     const slide = pptx.addSlide()
     slide.addText(`Page ${i + 1}`, { x: 0.5, y: 0.3, w: 9, h: 0.7, fontSize: 24, bold: true, color: '1c1917' })
     slide.addText(text || '(empty page)', { x: 0.5, y: 1.2, w: 9, h: 5.5, fontSize: 13, color: '444444', valign: 'top' })
   }
+  opts?.onProgress?.(pageCount, pageCount, 'Packaging PowerPoint deck…')
   const outBuf = await pptx.write({ outputType: 'arraybuffer' })
   const out = new Uint8Array(outBuf)
   const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'

@@ -5,7 +5,7 @@
   flex: 1;
   min-width: 0;
   padding: 4px 8px;
-  background: #ffffff;
+  background: var(--paper-card, #ffffff);
   border: 1px solid var(--hairline, #dcd8d0);
   border-radius: 6px;
   transition: border-color 140ms ease, box-shadow 140ms ease;
@@ -13,7 +13,7 @@
 }
 
 .wrap:hover {
-  border-color: #a8a29e;
+  border-color: var(--ink-faint, #a8a29e);
 }
 
 .wrap:focus-within {

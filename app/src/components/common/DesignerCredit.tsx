@@ -252,7 +252,15 @@ export function DesignerCredit({ className }: { className?: string }) {
               >
                 <span className={styles.testerDot}>·</span>
                 <span className={styles.testerName}>
-                  Tested with care by <strong>Aien</strong>
+                  Tested with care by{' '}
+                  <a
+                    href="https://www.linkedin.com/in/syeda-mehnaz-8a1252392?utm_source=share_via&utm_content=profilec"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={styles.designerLink}
+                  >
+                    Aien
+                  </a>
                 </span>
               </span>
             </span>
@@ -264,7 +272,7 @@ export function DesignerCredit({ className }: { className?: string }) {
               <span className={styles.testerSecretInk}>
                 <span className={styles.testerDot}>·</span>
                 <span className={styles.testerNameInk}>
-                  Tested with care by <strong>Aien</strong>
+                  Tested with care by <span className={styles.designerLinkInk}>Aien</span>
                 </span>
               </span>
             </span>

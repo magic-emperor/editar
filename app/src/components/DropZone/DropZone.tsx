@@ -141,8 +141,6 @@ const CATEGORY_GROUPS: CategoryGroup[] = [
         desc: 'Make a share-ready PDF from a Word file.' },
       { id: 'xlsx2pdf', label: 'Excel to PDF', Icon: IconTable, badge: 'SERVER', action: 'Convert',
         desc: 'Turn spreadsheets into polished PDFs.' },
-      { id: 'pdf2txt', label: 'PDF to Text', Icon: IconText, badge: 'LOCAL', action: 'Convert',
-        desc: 'Extract text, including scanned pages.' },
       { id: 'pdf2png', label: 'PDF to Images', Icon: IconImage, badge: 'LOCAL', action: 'Convert',
         desc: 'Save pages as PNG, JPG, or WebP.' },
       { id: 'img2pdf', label: 'Images to PDF', Icon: IconStack, badge: 'LOCAL', action: 'Convert',
@@ -223,6 +221,26 @@ export function DropZone({ onOpenTool }: {
   const [activeTab, setActiveTab] = useState<string>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [recoverableDraft, setRecoverableDraft] = useState<DraftSnapshot | null>(null)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const mobileMenuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setMobileMenuOpen(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [mobileMenuOpen])
 
   useEffect(() => {
     let cancelled = false
@@ -390,6 +408,54 @@ export function DropZone({ onOpenTool }: {
             <span>Privacy first</span>
             <IconShield />
           </div>
+        </div>
+
+        <div className={styles.mobileMenuWrap} ref={mobileMenuRef}>
+          <ThemeToggleButton compact />
+          <button
+            type="button"
+            className={styles.mobileMenuBtn}
+            onClick={() => setMobileMenuOpen(o => !o)}
+            aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={mobileMenuOpen}
+          >
+            {mobileMenuOpen ? (
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            ) : (
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="4" y1="7" x2="20" y2="7" />
+                <line x1="4" y1="12" x2="20" y2="12" />
+                <line x1="4" y1="17" x2="20" y2="17" />
+              </svg>
+            )}
+          </button>
+          {mobileMenuOpen && (
+            <div className={styles.mobileDrawer} role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                className={styles.mobileDrawerItem}
+                onClick={() => { setMobileMenuOpen(false); scrollToTools() }}
+              >
+                All tools
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={`${styles.mobileDrawerItem} ${styles.mobileDrawerPrimary}`}
+                onClick={() => { setMobileMenuOpen(false); inputRef.current?.click() }}
+              >
+                Open PDF editor →
+              </button>
+              <div className={styles.mobileDrawerPrivacy}>
+                <IconShield />
+                <span>100% private — runs on your device</span>
+              </div>
+            </div>
+          )}
         </div>
       </header>
 

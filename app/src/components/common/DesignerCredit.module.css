@@ -215,6 +215,12 @@
   border-bottom-color: #c05240;
 }
 
+@media (max-width: 1120px) {
+  .wrap.wrap {
+    display: none;
+  }
+}
+
 /* Tester credit for Aien */
 .testerSecret {
   display: inline-flex;

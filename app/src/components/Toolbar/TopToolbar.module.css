@@ -429,3 +429,31 @@
 :global([data-theme="dark"]) .divider {
   background: var(--hairline);
 }
+
+@media (max-width: 760px) {
+  .headerRow {
+    height: auto;
+    min-height: 42px;
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .savedBadge {
+    display: none;
+  }
+  .fileName {
+    max-width: 110px;
+  }
+  .headerRight {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .toolsRow {
+    padding: 0 10px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .toolsRow::-webkit-scrollbar {
+    display: none;
+  }
+}

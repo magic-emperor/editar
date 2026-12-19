@@ -9,6 +9,9 @@ export type WatermarkPos =
   | 'top-left' | 'top-right' | 'center'
   | 'bottom-left' | 'bottom-right' | 'diagonal'
 
+export type PageNumberPos = 'top-left' | 'top-center' | 'top-right' | 'bottom-left' | 'bottom-center' | 'bottom-right'
+export type PageNumberStyle = 'number' | 'page_of_total' | 'slash_total'
+
 export type PdfOpRequest =
   | { op: 'merge'; files: Uint8Array[] }
   | { op: 'split'; file: Uint8Array; splitAfterPages: number[] }
@@ -18,7 +21,7 @@ export type PdfOpRequest =
   | { op: 'rotate'; file: Uint8Array; pageIndex: number; rotateDegrees: 90 | 180 | 270 }
   | { op: 'compress'; file: Uint8Array; level?: 'low' | 'recommended' | 'extreme'; removeMetadata?: boolean }
   | { op: 'watermark'; file: Uint8Array; text: string; opacity: number; position: WatermarkPos }
-  | { op: 'pageNumbers'; file: Uint8Array; startAt: number; position: 'bottom-center' | 'bottom-right' }
+  | { op: 'pageNumbers'; file: Uint8Array; startAt: number; position: PageNumberPos; size?: number; style?: PageNumberStyle }
   | { op: 'flatten'; file: Uint8Array }
   | { op: 'crop'; file: Uint8Array; margins: { top: number; right: number; bottom: number; left: number }; pages?: number[] }
   | { op: 'bates'; file: Uint8Array; prefix: string; startAt: number; digits: number; headerText?: string; footerText?: string; position: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-center' | 'bottom-right' }
@@ -36,7 +39,7 @@ export async function execOp(req: PdfOpRequest): Promise<Uint8Array | Uint8Array
     case 'rotate':      return rotatePage(req.file, req.pageIndex, req.rotateDegrees)
     case 'compress':    return compressPDF(req.file, req.level, req.removeMetadata)
     case 'watermark':   return addWatermark(req.file, req.text, req.opacity, req.position)
-    case 'pageNumbers': return addPageNumbers(req.file, req.startAt, req.position)
+    case 'pageNumbers': return addPageNumbers(req.file, req.startAt, req.position, req.size, req.style)
     case 'flatten':     return flattenPDF(req.file)
     case 'crop':        return cropPDF(req.file, req.margins, req.pages)
     case 'bates':       return addBatesAndHeaders(req.file, req.prefix, req.startAt, req.digits, req.headerText, req.footerText, req.position)
@@ -99,11 +102,15 @@ async function extractPages(file: Uint8Array, pages: number[]): Promise<Uint8Arr
 async function removePages(file: Uint8Array, pages: number[]): Promise<Uint8Array> {
   const src = await PDFDocument.load(file, { ignoreEncryption: true })
   assertUnencrypted(src, 'remove pages')
+  const total = src.getPageCount()
   // Copy only the pages we KEEP into a fresh document — always faster than
   // calling removePage() N times then serializing the mutated original.
   const removeSet = new Set(pages)
-  const keepIndices = Array.from({ length: src.getPageCount() }, (_, i) => i)
+  const keepIndices = Array.from({ length: total }, (_, i) => i)
     .filter(i => !removeSet.has(i))
+  if (keepIndices.length === 0) {
+    throw new Error("You can't remove all pages. Leave at least one page.")
+  }
   const out = await PDFDocument.create()
   const copied = await out.copyPages(src, keepIndices)
   for (const p of copied) out.addPage(p)
@@ -279,20 +286,39 @@ async function addWatermark(
 async function addPageNumbers(
   file: Uint8Array,
   startAt: number,
-  position: 'bottom-center' | 'bottom-right',
+  position: PageNumberPos,
+  fontSize = 14,
+  style: PageNumberStyle = 'number',
 ): Promise<Uint8Array> {
   const doc    = await PDFDocument.load(file)
   assertUnencrypted(doc, 'add page numbers')
   const font   = await doc.embedFont(StandardFonts.Helvetica)
   const margin = 28
-  const size   = 11
-  doc.getPages().forEach((page, i) => {
-    const { width } = page.getSize()
-    const label = String(startAt + i)
-    const tw    = font.widthOfTextAtSize(label, size)
+  const size   = Math.max(8, Math.min(36, fontSize))
+  const pages  = doc.getPages()
+  const totalDisplay = startAt + pages.length - 1
+
+  pages.forEach((page, i) => {
+    const { width, height } = page.getSize()
+    const num = startAt + i
+    const label =
+      style === 'page_of_total'
+        ? `Page ${num} of ${totalDisplay}`
+        : style === 'slash_total'
+          ? `${num} / ${totalDisplay}`
+          : String(num)
+    const tw = font.widthOfTextAtSize(label, size)
+    const isTop = position.startsWith('top-')
+    const y = isTop ? height - margin - size : margin
+    const x = position.endsWith('-left')
+      ? margin
+      : position.endsWith('-center')
+        ? (width - tw) / 2
+        : width - tw - margin
+
     page.drawText(label, {
-      x:    position === 'bottom-center' ? (width - tw) / 2 : width - tw - margin,
-      y:    margin,
+      x,
+      y,
       size,
       font,
       color: rgb(0, 0, 0),
@@ -351,8 +377,8 @@ async function addBatesAndHeaders(
     const { width, height } = page.getSize()
     const bates = `${prefix}${String(startAt + i).padStart(cleanPad, '0')}`
     const tw = font.widthOfTextAtSize(bates, size)
-    let bx = margin
-    let by = margin
+    let bx: number
+    let by: number
     if (position === 'top-left') { bx = margin; by = height - margin - size }
     else if (position === 'top-right') { bx = width - tw - margin; by = height - margin - size }
     else if (position === 'bottom-left') { bx = margin; by = margin }
