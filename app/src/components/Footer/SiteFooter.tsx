@@ -87,6 +87,33 @@ export function SiteFooter() {
                 <span className={styles.pillTextAlt} aria-hidden="true">LinkedIn ↗</span>
               </span>
             </a>
+
+            <a
+              href="https://www.linkedin.com/in/syeda-mehnaz-8a1252392?utm_source=share_via&utm_content=profilec"
+              target="_blank"
+              rel="noopener noreferrer"
+              className={styles.makerPill}
+              aria-label="Aien LinkedIn"
+            >
+              <span className={styles.pillBeam} aria-hidden="true" />
+              <span className={styles.pillIconWrap} aria-hidden="true">
+                <svg className={styles.pillSvg} viewBox="0 0 20 20" fill="none">
+                  <circle className={styles.pillOrbit} cx="10" cy="10" r="8.5" stroke="#e07a62" strokeOpacity="0.65" strokeWidth="1.2" strokeDasharray="12 16" strokeLinecap="round" />
+                  <path
+                    className={styles.liStroke}
+                    d="M7.6 9.3V13M7.6 7.3V7.4M9.8 13V9.3M9.8 10.7C9.8 9.7 10.6 9.1 11.4 9.1C12.3 9.1 12.8 9.8 12.8 10.8V13"
+                    stroke="#f4f2ef"
+                    strokeWidth="1.35"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </span>
+              <span className={styles.pillRoll}>
+                <span className={styles.pillText}>Aien</span>
+                <span className={styles.pillTextAlt} aria-hidden="true">Aien ↗</span>
+              </span>
+            </a>
           </div>
         </div>
 
@@ -164,7 +191,26 @@ export function SiteFooter() {
             title="Tested with care by Aien"
             aria-label="Tested with care by Aien"
           >
-            <span className={styles.testerName}>Tested with care by <strong>Aien</strong></span>
+            <span className={styles.testerName}>
+              Tested with care by{' '}
+              <a
+                href="https://www.linkedin.com/in/syeda-mehnaz-8a1252392?utm_source=share_via&utm_content=profilec"
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.creditLink}
+              >
+                Aien
+              </a>
+              <span className={styles.creditSep} aria-hidden="true">·</span>
+              <a
+                href="https://www.linkedin.com/in/syeda-mehnaz-8a1252392?utm_source=share_via&utm_content=profilec"
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.creditLink}
+              >
+                LinkedIn
+              </a>
+            </span>
           </span>
         </span>
         <span className={styles.motto}>Less noise. More possibility.</span>

@@ -897,3 +897,33 @@
   background: var(--paper-card);
   border-color: var(--hairline);
 }
+
+@media (max-width: 760px) {
+  .header.header {
+    padding: 0.65rem 1rem;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .headerLeft {
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+  }
+  .headerDivider,
+  .toolNote {
+    display: none;
+  }
+  .toolName {
+    font-size: 0.88rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .body.body {
+    padding: 1rem;
+    gap: 1rem;
+  }
+  .previewHeader {
+    flex-wrap: wrap;
+  }
+}

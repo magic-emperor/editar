@@ -461,16 +461,6 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
     return map
   }, [matches, activeMatch])
 
-  if (error) {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
-        <p style={{ color: 'var(--accent)', fontFamily: 'var(--font-ui)', padding: '2rem' }}>{error}</p>
-      </div>
-    )
-  }
-
-  if (!docId) return null
-
   const applyPageAction = useCallback(async (fn: (bytes: Uint8Array) => Promise<Uint8Array>) => {
     if (!file) return
     try {
@@ -482,6 +472,16 @@ export function PDFViewer({ onOpenConvert: _onOpenConvert }: { onOpenConvert: ()
       console.error('Page action failed:', err)
     }
   }, [file, commitActiveEdit, updateBytes])
+
+  if (error) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
+        <p style={{ color: 'var(--accent)', fontFamily: 'var(--font-ui)', padding: '2rem' }}>{error}</p>
+      </div>
+    )
+  }
+
+  if (!docId) return null
 
   return (
     <div className={styles.root}>

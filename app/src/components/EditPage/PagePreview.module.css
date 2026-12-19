@@ -117,6 +117,54 @@
   text-align: center;
 }
 
+.slotClickable {
+  cursor: pointer;
+}
+.slotClickable:hover .canvas {
+  outline: 2px solid var(--accent, #993d31);
+  outline-offset: 2px;
+}
+
+.slotDragOver {
+  border-top: 3px solid var(--accent, #993d31);
+  padding-top: 0.4rem;
+}
+
+.reorderBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 420px;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--paper-sunken);
+  border: 1px solid var(--hairline);
+  cursor: grab;
+}
+
+.dragChip {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.reorderMoveBtns {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.interactiveHint {
+  text-align: center;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--accent, #993d31);
+  background: var(--accent-soft, rgba(153, 61, 49, 0.08));
+  padding: 4px 10px;
+  border-radius: 6px;
+}
+
 .nav {
   display: flex;
   align-items: center;

@@ -30,6 +30,7 @@ export default function App() {
 
   const [activeTool,  setActiveTool]  = useState<string | null>(null)
   const [convertOpen, setConvertOpen] = useState(false)
+  const [recoveryKey, setRecoveryKey] = useState(0)
   const [showIntro, setShowIntro] = useState(() => {
     try {
       return !sessionStorage.getItem('editar_intro_seen')
@@ -66,8 +67,8 @@ export default function App() {
     if (file) return null   // transitioning; effect above will clear activeTool
     return (
       <div className={styles.appRoot}>
-        <ErrorBoundary title="Viewer interrupted" onGoHome={goBack}>
-          <ViewerPage mode={activeTool} onBack={goBack} />
+        <ErrorBoundary title="Viewer interrupted" onRecover={() => setRecoveryKey(k => k + 1)} onGoHome={goBack}>
+          <ViewerPage key={recoveryKey} mode={activeTool} onBack={goBack} />
         </ErrorBoundary>
         {/* <PrivacyBadge /> */}
       </div>
@@ -77,8 +78,8 @@ export default function App() {
   if (activeTool === 'compare') {
     return (
       <div className={styles.appRoot}>
-        <ErrorBoundary title="Compare interrupted" onGoHome={goBack}>
-          <ComparePage onBack={goBack} />
+        <ErrorBoundary title="Compare interrupted" onRecover={() => setRecoveryKey(k => k + 1)} onGoHome={goBack}>
+          <ComparePage key={recoveryKey} onBack={goBack} />
         </ErrorBoundary>
       </div>
     )
@@ -87,8 +88,9 @@ export default function App() {
   if (activeTool?.startsWith('op:')) {
     return (
       <div className={styles.appRoot}>
-        <ErrorBoundary title="PDF tool interrupted" onGoHome={goBack}>
+        <ErrorBoundary title="PDF tool interrupted" onRecover={() => setRecoveryKey(k => k + 1)} onGoHome={goBack}>
           <EditPage
+            key={recoveryKey}
             opId={activeTool.slice(3)}
             initialPdf={file ? { name: file.name, bytes: file.bytes } : undefined}
             onBack={goBack}
@@ -102,8 +104,8 @@ export default function App() {
   if (activeTool) {
     return (
       <div className={styles.appRoot}>
-        <ErrorBoundary title="Converter interrupted" onGoHome={goBack}>
-          <ToolPage toolId={activeTool} onBack={goBack} />
+        <ErrorBoundary title="Converter interrupted" onRecover={() => setRecoveryKey(k => k + 1)} onGoHome={goBack}>
+          <ToolPage key={recoveryKey} toolId={activeTool} onBack={goBack} />
         </ErrorBoundary>
         {/* <PrivacyBadge /> */}
       </div>
@@ -115,8 +117,13 @@ export default function App() {
   if (file) {
     return (
       <div className={`${styles.appRoot} ${styles.hasFile}`}>
-        <ErrorBoundary title="Editor interrupted" onGoHome={() => { clearFile(); setActiveTool(null) }}>
+        <ErrorBoundary
+          title="Editor interrupted"
+          onRecover={() => setRecoveryKey(k => k + 1)}
+          onGoHome={() => { clearFile(); setActiveTool(null) }}
+        >
           <ViewerLayout
+            key={recoveryKey}
             onOpenConvert={() => setConvertOpen(true)}
             onOpenOpTool={(opId) => setActiveTool(`op:${opId}`)}
           />

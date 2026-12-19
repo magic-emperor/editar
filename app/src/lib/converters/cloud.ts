@@ -9,16 +9,47 @@ async function post(
   endpoint: string,
   bytes: Uint8Array,
   filename: string,
+  onProgress?: (done: number, total: number, msg: string) => void,
 ): Promise<Uint8Array> {
-  const form = new FormData()
-  form.append('file', new Blob([bytes as BlobPart]), filename)
+  const maxAttempts = 3
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      onProgress?.(attempt === 1 ? 1 : 2, 4, attempt === 1 ? 'Uploading file to conversion engine…' : 'Server is waking up, please wait…')
+      const form = new FormData()
+      form.append('file', new Blob([bytes as BlobPart]), filename)
 
-  const res = await fetch(`${serverUrl}${endpoint}`, { method: 'POST', body: form })
-  if (!res.ok) {
-    const msg = await res.text().catch(() => res.statusText)
-    throw new Error(msg || `Server error ${res.status}`)
+      const res = await fetch(`${serverUrl}${endpoint}`, {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(90_000),
+      })
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+        onProgress?.(1, 4, 'Server is waking up, please wait…')
+        await new Promise(r => setTimeout(r, 3500))
+        continue
+      }
+      if (!res.ok) {
+        const msg = await res.text().catch(() => res.statusText)
+        throw new Error(msg || `Server error ${res.status}`)
+      }
+      onProgress?.(3, 4, 'Downloading converted file…')
+      const buf = new Uint8Array(await res.arrayBuffer())
+      onProgress?.(4, 4, 'Conversion complete.')
+      return buf
+    } catch (err) {
+      const isWakeable = err instanceof TypeError || (err instanceof DOMException && err.name === 'TimeoutError')
+      if (isWakeable && attempt < maxAttempts) {
+        onProgress?.(1, 4, 'Server is waking up, please wait…')
+        await new Promise(r => setTimeout(r, 3500))
+        continue
+      }
+      if (isWakeable) {
+        throw new Error('Server is waking up or temporarily unreachable. Please try again in a few seconds.', { cause: err })
+      }
+      throw err
+    }
   }
-  return new Uint8Array(await res.arrayBuffer())
+  throw new Error('Server is waking up, please try again in a few seconds.')
 }
 
 // ── PDF → Word (.docx) ────────────────────────────────────────────────────────
@@ -29,7 +60,7 @@ export async function cloudPdf2Docx(
 ): Promise<ConvertResult> {
   const { bytes, name } = input.pdf!
   const serverUrl = opts.serverUrl ?? DEFAULT_SERVER
-  const out = await post(serverUrl, '/convert/pdf2docx', bytes, name)
+  const out = await post(serverUrl, '/convert/pdf2docx', bytes, name, opts.onProgress)
   const stem = name.replace(/\.pdf$/i, '')
   return {
     files: [{
@@ -84,7 +115,7 @@ export async function cloudOffice2Pdf(
   if (!file) throw new Error('No file provided')
   const serverUrl = opts.serverUrl ?? DEFAULT_SERVER
   const bytes = new Uint8Array(await file.arrayBuffer())
-  const out = await post(serverUrl, '/convert/office2pdf', bytes, file.name)
+  const out = await post(serverUrl, '/convert/office2pdf', bytes, file.name, opts.onProgress)
   const stem = file.name.replace(/\.[^.]+$/, '')
   return {
     files: [{ name: `${stem}.pdf`, bytes: out, mime: 'application/pdf' }],
